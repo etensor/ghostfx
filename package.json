@@ -1,0 +1,16 @@
+{
+  "name": "ghostfx",
+  "version": "0.1.0",
+  "description": "A terminal UI for stacking Ghostty's GLSL shaders",
+  "type": "module",
+  "license": "MIT",
+  "bin": { "ghostfx": "./src/cli.ts" },
+  "scripts": {
+    "test": "bun test"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@types/bun": "latest"
+  },
+  "keywords": ["ghostty", "glsl", "shaders", "tui", "terminal"]
+}
