@@ -27,7 +27,8 @@ async function run(args: string[], env: Record<string, string> = {}) {
   const proc = Bun.spawn(["bun", CLI, ...args], {
     stdout: "pipe",
     stderr: "pipe",
-    env: { ...process.env, ...env },
+    // No session bus: a test run must not reload the terminal it is running in.
+    env: { ...process.env, DBUS_SESSION_BUS_ADDRESS: "unix:path=/nonexistent", ...env },
   });
   const [stdout, stderr] = await Promise.all([
     new Response(proc.stdout).text(),
@@ -233,4 +234,13 @@ test("an empty shader directory reports where to get shaders", async () => {
   const { shaderDir, configPath, stateDir } = await sandbox("font-size = 12\n", []);
   const r = await run(["--list", "--config", configPath, "--shaders", shaderDir]);
   expect(r.stdout + r.stderr).toMatch(/no shaders/i);
+});
+
+test("re-applying the current stack does not spend a backup", async () => {
+  const { shaderDir, configPath, stateDir } = await sandbox("font-size = 12\n");
+  const r = await run(["--clear", "--config", configPath, "--shaders", shaderDir, "--state", stateDir]);
+  expect(r.code).toBe(0);
+  expect(await Bun.file(configPath).text()).toBe("font-size = 12\n");
+  const backups = await Array.fromAsync(new Bun.Glob("**/config.ghostty.*").scan({ cwd: join(stateDir, "..") }));
+  expect(backups).toEqual([]);
 });

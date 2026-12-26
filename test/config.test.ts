@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, readdir, readFile, writeFile, mkdir, utimes } from "node:fs/promises";
+import { chmod, lstat, mkdtemp, readdir, readFile, stat, symlink, writeFile, mkdir, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -219,4 +219,24 @@ test("pruneBackups ignores unrelated files in the state directory", async () => 
   await pruneBackups(dir, cfg, 0);
 
   expect(await readdir(dir)).toEqual(["presets.json"]);
+});
+
+test("writing through a symlinked config updates the target and keeps the link", async () => {
+  // The usual dotfiles setup. A bare rename would replace the link with a file.
+  const dir = await mkdtemp(join(tmpdir(), "ghostfx-link-"));
+  const real = join(dir, "dotfiles.ghostty");
+  const link = join(dir, "config.ghostty");
+  await writeFile(real, "old\n");
+  await symlink(real, link);
+  await writeConfigAtomic(link, "new\n");
+  expect((await lstat(link)).isSymbolicLink()).toBe(true);
+  expect(await readFile(real, "utf8")).toBe("new\n");
+});
+
+test("writing keeps the file's permissions", async () => {
+  const file = join(await mkdtemp(join(tmpdir(), "ghostfx-mode-")), "config.ghostty");
+  await writeFile(file, "old\n");
+  await chmod(file, 0o600);
+  await writeConfigAtomic(file, "new\n");
+  expect((await stat(file)).mode & 0o777).toBe(0o600);
 });

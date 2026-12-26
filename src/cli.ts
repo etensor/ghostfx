@@ -128,6 +128,10 @@ function makeApplier(opts: Options) {
 
   return async function apply(stack: string[]): Promise<boolean> {
     const original = await readConfig(opts.configPath);
+    const next = spliceShaderLines(original, stack);
+    // Re-applying the same stack must not back up: ten of those would push every
+    // useful backup out of the pool.
+    if (next === original) return await reloadConfig(spawnReal);
 
     if (!backedUp) {
       backedUp = true;
@@ -135,8 +139,7 @@ function makeApplier(opts: Options) {
       await pruneBackups(opts.stateDir, opts.configPath, KEEP_BACKUPS);
     }
 
-    const next = spliceShaderLines(original, stack);
-    if (next !== original) await writeConfigAtomic(opts.configPath, next);
+    await writeConfigAtomic(opts.configPath, next);
     return await reloadConfig(spawnReal);
   };
 }

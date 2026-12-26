@@ -1,4 +1,4 @@
-import { copyFile, mkdir, readdir, rename, unlink, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, readdir, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 /**
@@ -71,12 +71,19 @@ export function spliceShaderLines(text: string, relPaths: string[]): string {
  * Same filesystem, so the rename is atomic and a crash mid-write cannot leave a
  * torn config. Live mode writes on every toggle, which is exactly the situation
  * where a non-atomic write would eventually lose.
+ *
+ * Renaming over a symlink replaces the link, which would quietly detach a config
+ * managed from a dotfiles repo. So the link is followed first, and the file keeps
+ * the permissions it had.
  */
 export async function writeConfigAtomic(configPath: string, text: string): Promise<void> {
-  const tmp = configPath + TMP_SUFFIX;
+  const target = await realpath(configPath).catch(() => configPath);
+  const mode = await stat(target).then((s) => s.mode & 0o777, () => null);
+  const tmp = target + TMP_SUFFIX;
   try {
     await writeFile(tmp, text);
-    await rename(tmp, configPath);
+    if (mode !== null) await chmod(tmp, mode);
+    await rename(tmp, target);
   } catch (err) {
     await unlink(tmp).catch(() => {});
     throw err;

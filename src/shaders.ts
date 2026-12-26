@@ -48,15 +48,17 @@ export async function listShaders(shaderDir: string, configDir: string): Promise
       .filter((e) => e.endsWith(".glsl"))
       .map(async (file): Promise<Shader> => {
         const absPath = join(shaderDir, file);
-        const { size } = await stat(absPath);
-        const src = await Bun.file(absPath).text();
-        return {
-          name: basename(file, ".glsl"),
-          relPath: relative(configDir, absPath),
-          absPath,
-          size,
-          klass: classifySource(src, size),
-        };
+        const relPath = relative(configDir, absPath);
+        try {
+          const { size } = await stat(absPath);
+          const src = await Bun.file(absPath).text();
+          const klass = classifySource(src, size);
+          return { name: basename(file, ".glsl"), relPath, absPath, size, klass };
+        } catch {
+          // A dangling symlink or an unreadable file. One bad entry should be
+          // flagged, not take the whole list down.
+          return missingShader(relPath, configDir);
+        }
       }),
   );
 

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, writeFile, mkdir } from "node:fs/promises";
+import { mkdtemp, symlink, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -81,4 +81,12 @@ test("a stack path with no file on disk becomes a missing shader", () => {
   expect(shader.name).toBe("deleted");
   expect(shader.size).toBe(0);
   expect(shader.absPath).toBe("/home/u/.config/ghostty/shaders/ghostty/deleted.glsl");
+});
+
+test("a dangling symlink is flagged instead of taking the list down", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "ghostfx-dangling-"));
+  await writeFile(join(dir, "good.glsl"), body());
+  await symlink("/nonexistent/gone.glsl", join(dir, "gone.glsl"));
+  const found = await listShaders(dir, dir);
+  expect(found.map((s) => [s.name, s.klass])).toEqual([["gone", "missing"], ["good", "screen"]]);
 });
