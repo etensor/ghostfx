@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import { decodeKey, splitKeys } from "../src/ui/term";
+import { decodeKey, frameBytes, splitKeys } from "../src/ui/term";
 
 test("a chunk holding several keypresses splits into one key each", () => {
   // stdin delivers batched reads when keys are typed fast, pasted, or piped in.
@@ -55,4 +55,15 @@ test("ordinary characters pass through unchanged", () => {
   expect(decodeKey("j")).toBe("j");
   expect(decodeKey("J")).toBe("J");
   expect(decodeKey("7")).toBe("7");
+});
+
+test("every line is erased before it is redrawn, so no old text shows through", () => {
+  const bytes = frameBytes("one\ntwo", 24);
+  expect(bytes).toContain("\x1b[2Kone");
+  expect(bytes).toContain("\x1b[2Ktwo");
+  expect(bytes).toContain("\x1b[J");
+});
+
+test("a frame that fills the window does not emit the line break that would scroll it", () => {
+  expect(frameBytes("one\ntwo", 2)).not.toMatch(/two\r\n/);
 });

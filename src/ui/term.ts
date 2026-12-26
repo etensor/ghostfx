@@ -51,10 +51,24 @@ export function exitAlt(): void {
   process.stdout.write(CURSOR_SHOW + ALT_OFF);
 }
 
+/**
+ * Each line is erased just before it is redrawn. Lines are not padded, so without
+ * the erase a shorter line leaves the tail of the previous one behind it. Erasing
+ * afterwards would be wrong too: a line exactly as wide as the window leaves the
+ * cursor parked on its last column, which the erase would then eat.
+ *
+ * The 2026 pair asks for the frame to be shown all at once. Terminals that do not
+ * know it ignore it.
+ */
+export function frameBytes(frame: string, height: number): string {
+  const lines = frame.split("\n");
+  const body = lines.map((line) => "\x1b[2K" + line).join("\r\n");
+  const below = lines.length < height ? "\r\n\x1b[J" : "";
+  return "\x1b[?2026h\x1b[H" + body + below + "\x1b[?2026l";
+}
+
 export function draw(frame: string): void {
-  // Home rather than clear: clearing first makes the whole frame flicker on a
-  // software renderer, and every line is padded to full width anyway.
-  process.stdout.write("\x1b[H" + frame + "\x1b[J");
+  process.stdout.write(frameBytes(frame, size().height));
 }
 
 /**

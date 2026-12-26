@@ -187,3 +187,24 @@ test("an empty shader directory reports where to get shaders", () => {
   expect(out).toMatch(/no shaders found/i);
   expect(out).toContain("shaders/ghostty");
 });
+
+test("the footer survives every stack size and window height", () => {
+  // The save prompt lives in the footer. Losing it means naming a preset blind.
+  const many = Array.from({ length: 40 }, (_, i) => shader(`s${i}`));
+  for (let height = 16; height <= 40; height++) {
+    for (let n = 0; n <= 10; n++) {
+      const stack = many.slice(0, n).map((s) => s.relPath);
+      const out = frame({ shaders: many, stack, height, mode: "save", input: "my-look" });
+      expect(out).toContain("my-look");
+      expect(out.split("\n").length).toBeLessThanOrEqual(height);
+    }
+  }
+});
+
+test("the selection stays visible as a growing stack squeezes the list", () => {
+  const many = Array.from({ length: 40 }, (_, i) => shader(`s${i}_`));
+  const rows = visibleRows(24);
+  const stack = many.slice(0, 6).map((s) => s.relPath);
+  const out = frame({ shaders: many, stack, cursor: rows - 1, scroll: 0, height: 24 });
+  expect(out).toContain(`▸ ○ s${rows - 1}_`);
+});

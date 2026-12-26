@@ -19,13 +19,32 @@ export interface AppState {
 const MIN_WIDTH = 56;
 const MIN_HEIGHT = 16;
 
-/** Rows of chrome around the list: header, section line, preview block, hint, footer. */
-const CHROME_ROWS = 12;
-const MAX_PREVIEW_ROWS = 4;
+/** Rows around the list that are always there: header, titles, detail, hint, footer, gaps. */
+const FIXED_ROWS = 11;
+const MAX_PREVIEW_ROWS = 5;
+/** The preview gives way before the list does, so a short window can still browse. */
+const MIN_LIST_ROWS = 4;
 const MAX_NAME_WIDTH = 30;
 
-export function visibleRows(height: number): number {
-  return Math.max(0, height - CHROME_ROWS);
+function previewHeight(height: number, stackSize: number): number {
+  const room = Math.min(MAX_PREVIEW_ROWS, height - FIXED_ROWS - MIN_LIST_ROWS);
+  return Math.max(1, Math.min(stackSize, room));
+}
+
+/**
+ * The preview grows with the stack, so the list has to shrink by the same amount.
+ * Budgeting for a fixed preview pushes the footer off the bottom of the window,
+ * and the footer is where messages and the save prompt live.
+ */
+export function visibleRows(height: number, stackSize = 0): number {
+  return Math.max(0, height - FIXED_ROWS - previewHeight(height, stackSize));
+}
+
+/** The nearest scroll offset that keeps the selection in view and the list full. */
+export function fitScroll(scroll: number, cursor: number, rows: number, count: number): number {
+  if (rows <= 0) return 0;
+  const following = Math.min(Math.max(scroll, cursor - rows + 1), cursor);
+  return Math.max(0, Math.min(following, count - rows));
 }
 
 const CIRCLED = "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳";
@@ -92,15 +111,16 @@ function listRows(s: AppState): string[] {
     ];
   }
 
-  const rows = visibleRows(s.height);
+  const rows = visibleRows(s.height, s.stack.length);
+  const scroll = fitScroll(s.scroll, s.cursor, rows, s.shaders.length);
   // Capped rather than stretched to the full width: on a wide terminal a
   // full-width name column leaves the order badge marooned far from its name,
   // and the badge is the thing you are reading.
   const nameWidth = Math.min(MAX_NAME_WIDTH, Math.max(8, s.width - 17));
-  const slice = s.shaders.slice(s.scroll, s.scroll + rows);
+  const slice = s.shaders.slice(scroll, scroll + rows);
 
   return slice.map((shader, i) => {
-    const index = s.scroll + i;
+    const index = scroll + i;
     const position = s.stack.indexOf(shader.relPath) + 1;
     const selected = index === s.cursor;
     const inStack = position > 0;
@@ -121,7 +141,9 @@ function previewRows(s: AppState): string[] {
     return [`  ${dim("no shaders in the stack — applying removes every custom-shader line")}`];
   }
 
-  const shown = s.stack.slice(0, MAX_PREVIEW_ROWS);
+  const budget = previewHeight(s.height, s.stack.length);
+  // The last row becomes the "and more" line when they do not all fit.
+  const shown = s.stack.slice(0, s.stack.length > budget ? budget - 1 : budget);
   const rows = shown.map((relPath) => `  ${dim("custom-shader = ")}${paint("text", relPath)}`);
   if (s.stack.length > shown.length) {
     rows.push(`  ${dim(`… and ${s.stack.length - shown.length} more`)}`);

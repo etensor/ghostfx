@@ -1,5 +1,5 @@
 import type { Shader } from "../shaders";
-import { type AppState, visibleRows } from "./render";
+import { type AppState, fitScroll, visibleRows } from "./render";
 
 /**
  * Side effects the runtime loop performs. Keeping them as data rather than
@@ -33,11 +33,7 @@ function addable(shader: Shader): true | string {
 }
 
 function clampScroll(s: AppState, cursor: number): number {
-  const rows = visibleRows(s.height);
-  if (rows <= 0) return 0;
-  if (cursor < s.scroll) return cursor;
-  if (cursor >= s.scroll + rows) return cursor - rows + 1;
-  return s.scroll;
+  return fitScroll(s.scroll, cursor, visibleRows(s.height, s.stack.length), s.shaders.length);
 }
 
 function moveSelection(s: AppState, delta: number): Step {
