@@ -33,7 +33,14 @@ const base: AppState = {
   mode: "list",
   input: "",
   message: null,
-  presets: ["focus", "showoff"],
+  home: "list",
+  confirm: null,
+  presets: [
+    { name: "focus", paths: ["shaders/ghostty/cursor_warp.glsl"] },
+    { name: "showoff", paths: ["shaders/ghostty/cursor_blaze.glsl", "shaders/ghostty/crt.glsl"] },
+  ],
+  presetCursor: 0,
+  active: null,
   width: 84,
   height: 30,
   version: "1.4.0",
@@ -181,12 +188,25 @@ test("r asks for a rescan", () => {
 });
 
 test("number keys load presets by their listed position", () => {
-  expect(handleKey(stateWith(), "1").effect).toEqual({ kind: "loadPreset", index: 0 });
-  expect(handleKey(stateWith(), "2").effect).toEqual({ kind: "loadPreset", index: 1 });
+  const s = handleKey(stateWith(), "2");
+  expect(s.state.stack).toEqual([rel(1), rel(2)]);
+  expect(s.state.active).toBe("showoff");
+  expect(s.effect).toEqual({ kind: "apply" });
+});
+
+test("loading a preset with live off changes the stack but writes nothing", () => {
+  const s = handleKey(stateWith({ live: false }), "1");
+  expect(s.state.stack).toEqual([rel(0)]);
+  expect(s.effect).toBeNull();
+});
+
+test("loading a preset says how many of its shaders are gone", () => {
+  const presets = [{ name: "old", paths: [rel(0), rel(5), "shaders/ghostty/never.glsl"] }];
+  expect(handleKey(stateWith({ presets }), "1").state.message).toMatch(/2 of its shaders are missing/);
 });
 
 test("a number with no preset behind it reports that rather than loading nothing", () => {
-  const s = handleKey(stateWith({ presets: ["focus"] }), "3");
+  const s = handleKey(stateWith({ presets: [{ name: "focus", paths: [] }] }), "3");
   expect(s.effect).toBeNull();
   expect(s.state.message).toMatch(/no preset/i);
 });
@@ -236,8 +256,8 @@ test("in save mode, backspace deletes the last character", () => {
 });
 
 test("enter in save mode emits savePreset with the typed name", () => {
-  const s = handleKey(stateWith({ mode: "save", input: "showoff" }), "enter");
-  expect(s.effect).toEqual({ kind: "savePreset", name: "showoff" });
+  const s = handleKey(stateWith({ mode: "save", input: "brand new" }), "enter");
+  expect(s.effect).toEqual({ kind: "savePreset", name: "brand new" });
   expect(s.state.mode).toBe("list");
 });
 
@@ -273,4 +293,92 @@ test("an unknown key changes nothing", () => {
   expect(out.state.stack).toEqual([rel(0)]);
   expect(out.state.cursor).toBe(1);
   expect(out.effect).toBeNull();
+});
+
+const inPresets = (over: Partial<AppState> = {}) =>
+  stateWith({ mode: "presets", home: "presets", ...over });
+
+const press = (start: AppState, ...keys: string[]) => {
+  let step = { state: start, effect: null } as ReturnType<typeof handleKey>;
+  for (const key of keys) step = handleKey(step.state, key);
+  return step;
+};
+
+test("p opens the preset manager and escape leaves it without quitting", () => {
+  const opened = handleKey(stateWith(), "p").state;
+  expect(opened.mode).toBe("presets");
+  const closed = handleKey(opened, "escape");
+  expect(closed.state.mode).toBe("list");
+  expect(closed.effect).toBeNull();
+});
+
+test("deleting asks first and only y goes through", () => {
+  for (const key of ["d", "x", "delete"]) {
+    const asked = handleKey(inPresets({ presetCursor: 1 }), key);
+    expect(asked.effect).toBeNull();
+    expect(asked.state.confirm?.question).toContain("showoff");
+    expect(handleKey(asked.state, "y").effect).toEqual({ kind: "deletePreset", name: "showoff" });
+    for (const no of ["n", "escape", "enter", "space", "d"]) {
+      const answer = handleKey(asked.state, no);
+      expect(answer.effect).toBeNull();
+      expect(answer.state.mode).toBe("presets");
+    }
+  }
+});
+
+test("renaming starts from the current name and returns to the manager", () => {
+  const s = press(inPresets(), "r", "2", "enter");
+  expect(s.effect).toEqual({ kind: "renamePreset", from: "focus", to: "focus2" });
+  expect(s.state.mode).toBe("presets");
+});
+
+test("renaming onto another preset is refused and keeps the typed text", () => {
+  const s = press(inPresets(), "r", "ctrl-u", ..."showoff", "enter");
+  expect(s.effect).toBeNull();
+  expect(s.state.mode).toBe("rename");
+  expect(s.state.input).toBe("showoff");
+  expect(s.state.message).toMatch(/taken/);
+});
+
+test("e loads the preset into the editor, and s then enter saves it back", () => {
+  const editing = handleKey(inPresets({ presetCursor: 1 }), "e").state;
+  expect(editing.mode).toBe("list");
+  expect(editing.stack).toEqual([rel(1), rel(2)]);
+  const s = press(editing, "space", "s", "enter");
+  expect(s.state.stack).toEqual([rel(1), rel(2), rel(0)]);
+  expect(s.effect).toEqual({ kind: "savePreset", name: "showoff" });
+});
+
+test("typing the name of a different preset asks before replacing it", () => {
+  const asked = press(stateWith({ active: "showoff" }), "s", ..."focus", "enter");
+  expect(asked.effect).toBeNull();
+  expect(asked.state.mode).toBe("confirm");
+  const yes = handleKey(asked.state, "y");
+  expect(yes.effect).toEqual({ kind: "savePreset", name: "focus" });
+  expect(yes.state.mode).toBe("list");
+});
+
+test("u updates the selected preset after asking", () => {
+  const s = press(inPresets({ stack: [rel(3)] }), "u", "y");
+  expect(s.effect).toEqual({ kind: "savePreset", name: "focus" });
+  expect(s.state.stack).toEqual([rel(3)]);
+});
+
+test("every manager key is harmless when there are no presets", () => {
+  for (const key of ["enter", "e", "u", "r", "d", "x", "delete", "1", "up", "down"]) {
+    const s = handleKey(inPresets({ presets: [] }), key);
+    expect(s.effect).toBeNull();
+    expect(s.state.mode).toBe("presets");
+    expect(s.state.presetCursor).toBe(0);
+  }
+});
+
+test("ctrl-c quits from every mode, prompts included", () => {
+  for (const mode of ["list", "presets", "help", "save", "rename", "confirm"] as const) {
+    expect(handleKey(stateWith({ mode }), "ctrl-c").effect).toEqual({ kind: "quit" });
+  }
+});
+
+test("a name of only spaces is not a name", () => {
+  expect(press(stateWith(), "s", "space", "space", "enter").effect).toBeNull();
 });

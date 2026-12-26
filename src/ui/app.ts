@@ -1,5 +1,5 @@
 import type { Shader } from "../shaders";
-import { type AppState, fitScroll, visibleRows } from "./render";
+import { activePreset, type AppState, fitScroll, visibleRows } from "./render";
 
 /**
  * Side effects the runtime loop performs. Keeping them as data rather than
@@ -11,7 +11,8 @@ export type Effect =
   | { kind: "throwaway" }
   | { kind: "rescan" }
   | { kind: "savePreset"; name: string }
-  | { kind: "loadPreset"; index: number }
+  | { kind: "renamePreset"; from: string; to: string }
+  | { kind: "deletePreset"; name: string }
   | { kind: "quit" };
 
 export interface Step {
@@ -80,15 +81,124 @@ function reorder(s: AppState, delta: number): Step {
   return applied(s, { stack });
 }
 
-function inSaveMode(s: AppState, key: string): Step {
+function loadPreset(s: AppState, index: number): Step {
+  const preset = s.presets[index];
+  if (!preset) return step(s);
+  const onDisk = new Set(s.shaders.filter((sh) => sh.klass !== "missing").map((sh) => sh.relPath));
+  const gone = preset.paths.filter((p) => !onDisk.has(p)).length;
+  const message =
+    `loaded "${preset.name}"` +
+    (gone > 0 ? ` — ${gone} of its shaders ${gone === 1 ? "is" : "are"} missing from disk` : "");
+  return applied(s, { stack: [...preset.paths], active: preset.name, presetCursor: index, message });
+}
+
+/** Asks first. The effect only happens on an explicit yes. */
+function ask(s: AppState, question: string, effect: Effect): Step {
+  return step({ ...s, mode: "confirm", input: "", confirm: { question, effect } });
+}
+
+function inConfirm(s: AppState, key: string): Step {
+  const back: AppState = { ...s, mode: s.home, confirm: null };
+  return step(back, key === "y" || key === "Y" ? (s.confirm?.effect ?? null) : null);
+}
+
+function submitSave(s: AppState): Step {
+  // Enter on an empty prompt saves back to the preset being worked on.
+  const name = s.input.trim() || activePreset(s)?.name;
+  if (!name) return step(s);
+  const effect: Effect = { kind: "savePreset", name };
+  if (name !== s.active && s.presets.some((p) => p.name === name)) {
+    return ask(s, `replace "${name}" with the current stack?`, effect);
+  }
+  return step({ ...s, mode: s.home, input: "" }, effect);
+}
+
+function submitRename(s: AppState): Step {
+  const from = s.presets[s.presetCursor]?.name;
+  const to = s.input.trim();
+  if (!from || !to) return step(s);
+  const back: AppState = { ...s, mode: s.home, input: "" };
+  if (to === from) return step(back);
+  if (s.presets.some((p) => p.name === to)) {
+    return step({ ...s, message: `"${to}" is taken — pick another name` });
+  }
+  return step(back, { kind: "renamePreset", from, to });
+}
+
+function inPresets(s: AppState, key: string): Step {
+  const selected = s.presets[s.presetCursor];
+  const moveTo = (index: number) =>
+    step({ ...s, presetCursor: Math.min(Math.max(0, index), Math.max(0, s.presets.length - 1)) });
+
+  switch (key) {
+    case "up":
+    case "k":
+      return moveTo(s.presetCursor - 1);
+    case "down":
+    case "j":
+      return moveTo(s.presetCursor + 1);
+
+    // Loading stays on this screen, so with live on you can flick through looks.
+    case "space":
+    case "enter":
+      return loadPreset(s, s.presetCursor);
+
+    case "e": {
+      if (!selected) return step(s);
+      const { state, effect } = loadPreset(s, s.presetCursor);
+      const message = `editing "${selected.name}" — change the stack, then s and enter to save it back`;
+      return step({ ...state, mode: "list", home: "list", message }, effect);
+    }
+
+    case "u":
+      if (!selected) return step(s);
+      return ask(s, `update "${selected.name}" to the current stack?`, {
+        kind: "savePreset",
+        name: selected.name,
+      });
+
+    case "r":
+      if (!selected) return step(s);
+      return step({ ...s, mode: "rename", input: selected.name });
+
+    case "d":
+    case "x":
+    case "delete":
+      if (!selected) return step(s);
+      return ask(s, `delete preset "${selected.name}"?`, {
+        kind: "deletePreset",
+        name: selected.name,
+      });
+
+    case "s":
+      return step({ ...s, mode: "save", input: "" });
+
+    case "p":
+    case "escape":
+      return step({ ...s, mode: "list", home: "list" });
+
+    case "?":
+      return step({ ...s, mode: "help" });
+
+    case "q":
+      return step(s, { kind: "quit" });
+
+    default:
+      return /^[1-9]$/.test(key) ? loadPreset(s, Number(key) - 1) : step(s);
+  }
+}
+
+/** Shared by every prompt that takes a line of text. */
+function inPrompt(s: AppState, key: string, submit: (s: AppState) => Step): Step {
   switch (key) {
     case "escape":
-      return step({ ...s, mode: "list", input: "" });
+      return step({ ...s, mode: s.home, input: "" });
     case "enter":
-      if (s.input.length === 0) return step(s);
-      return step({ ...s, mode: "list", input: "" }, { kind: "savePreset", name: s.input });
+      return submit(s);
     case "backspace":
       return step({ ...s, input: s.input.slice(0, -1) });
+    case "ctrl-u":
+      return step({ ...s, input: "" });
     case "space":
       return step({ ...s, input: s.input + " " });
     default:
@@ -102,12 +212,13 @@ export function handleKey(prev: AppState, key: string): Step {
   // Any keypress dismisses a stale message, so it never outlives its moment.
   const s: AppState = prev.message === null ? prev : { ...prev, message: null };
 
-  if (s.mode === "help") {
-    if (key === "ctrl-c") return step(s, { kind: "quit" });
-    return step({ ...s, mode: "list" });
-  }
+  if (key === "ctrl-c") return step(s, { kind: "quit" });
 
-  if (s.mode === "save") return inSaveMode(s, key);
+  if (s.mode === "help") return step({ ...s, mode: s.home });
+  if (s.mode === "save") return inPrompt(s, key, submitSave);
+  if (s.mode === "rename") return inPrompt(s, key, submitRename);
+  if (s.mode === "confirm") return inConfirm(s, key);
+  if (s.mode === "presets") return inPresets(s, key);
 
   switch (key) {
     case "up":
@@ -147,12 +258,14 @@ export function handleKey(prev: AppState, key: string): Step {
     case "s":
       return step({ ...s, mode: "save", input: "" });
 
+    case "p":
+      return step({ ...s, mode: "presets", home: "presets" });
+
     case "?":
       return step({ ...s, mode: "help" });
 
     case "q":
     case "escape":
-    case "ctrl-c":
       return step(s, { kind: "quit" });
 
     default: {
@@ -161,7 +274,7 @@ export function handleKey(prev: AppState, key: string): Step {
         if (index >= s.presets.length) {
           return step({ ...s, message: `no preset ${key} — press s to save the current stack` });
         }
-        return step(s, { kind: "loadPreset", index });
+        return loadPreset(s, index);
       }
       return step(s);
     }

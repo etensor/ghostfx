@@ -12,7 +12,14 @@ import {
 } from "./config";
 import { ghosttyVersion, launchThrowaway, reloadConfig, spawnReal } from "./ghostty";
 import { listShaders, missingShader, type Shader } from "./shaders";
-import { loadPresets, presetNames, savePreset } from "./presets";
+import {
+  deletePreset,
+  listPresets,
+  loadPresets,
+  presetNames,
+  renamePreset,
+  savePreset,
+} from "./presets";
 import { handleKey } from "./ui/app";
 import { render, type AppState } from "./ui/render";
 import { draw, enterAlt, exitAlt, onKey, onResize, size } from "./ui/term";
@@ -30,15 +37,29 @@ interface Options {
   presetsPath: string;
   stateDir: string;
   live: boolean;
-  command: "tui" | "list" | "clear" | "revert" | "help" | "version";
-  preset: string | null;
+  command:
+    | "tui"
+    | "list"
+    | "clear"
+    | "revert"
+    | "help"
+    | "version"
+    | "preset"
+    | "savePreset"
+    | "deletePreset"
+    | "renamePreset";
+  /** Names given to the preset commands, in order. */
+  names: string[];
 }
 
 const HELP = `ghostfx — compose Ghostty's stacked GLSL shaders
 
   ghostfx                 open the stack editor
-  ghostfx --list          print the current stack and available shaders
+  ghostfx --list          print the current stack, shaders and presets
   ghostfx --preset NAME   apply a saved preset and exit
+  ghostfx --save-preset NAME         save the current stack, replacing NAME
+  ghostfx --rename-preset OLD NEW    rename a preset
+  ghostfx --delete-preset NAME       delete a preset
   ghostfx --clear         remove every custom-shader line and exit
   ghostfx --revert        restore the most recent config backup
 
@@ -63,7 +84,7 @@ function parseArgs(argv: string[]): Options | { error: string } {
     stateDir: join(XDG_STATE, "ghostfx"),
     live: true,
     command: "tui",
-    preset: null,
+    names: [],
   };
 
   for (let i = 0; i < argv.length; i++) {
@@ -85,7 +106,10 @@ function parseArgs(argv: string[]): Options | { error: string } {
         case "--revert": opts.command = "revert"; break;
         case "--help": case "-h": opts.command = "help"; break;
         case "--version": case "-v": opts.command = "version"; break;
-        case "--preset": opts.preset = next(); break;
+        case "--preset": opts.command = "preset"; opts.names = [next()]; break;
+        case "--save-preset": opts.command = "savePreset"; opts.names = [next()]; break;
+        case "--delete-preset": opts.command = "deletePreset"; opts.names = [next()]; break;
+        case "--rename-preset": opts.command = "renamePreset"; opts.names = [next(), next()]; break;
         default: return { error: `unknown option ${arg}` };
       }
     } catch (err) {
@@ -185,11 +209,17 @@ async function runList(opts: Options): Promise<void> {
       `  ${mark} ${shader.klass.padEnd(8)} ${shader.relPath}\n`,
     );
   }
+
+  const presets = listPresets(await loadPresets(opts.presetsPath));
+  if (presets.length > 0) process.stdout.write("\npresets:\n");
+  for (const { name, paths } of presets) {
+    process.stdout.write(`  ${name} (${paths.length})\n`);
+  }
 }
 
 async function runPreset(opts: Options, name: string): Promise<void> {
   const presets = await loadPresets(opts.presetsPath);
-  const stack = presets.presets[name];
+  const stack = Object.hasOwn(presets.presets, name) ? presets.presets[name] : undefined;
   if (!stack) {
     const known = presetNames(presets);
     die(
@@ -218,6 +248,7 @@ async function runRevert(opts: Options): Promise<void> {
 async function runTui(opts: Options): Promise<void> {
   const apply = makeApplier(opts);
   const stack = readShaderPaths(await readConfig(opts.configPath));
+  const presets = listPresets(await loadPresets(opts.presetsPath));
   const { width, height } = size();
 
   let state: AppState = {
@@ -229,7 +260,12 @@ async function runTui(opts: Options): Promise<void> {
     mode: "list",
     input: "",
     message: null,
-    presets: presetNames(await loadPresets(opts.presetsPath)),
+    home: "list",
+    confirm: null,
+    presets,
+    presetCursor: 0,
+    // Recognise a look applied earlier, so it can be edited without reloading it.
+    active: presets.find((p) => p.paths.join("\n") === stack.join("\n"))?.name ?? null,
     width,
     height,
     version: await ghosttyVersion(),
@@ -289,27 +325,47 @@ async function runTui(opts: Options): Promise<void> {
     done = resolve;
   });
 
+  /** Disk first, then the screen, so a failed write never looks like a success. */
+  async function presetsChanged(focus: string | null, active: string | null, message: string) {
+    const presets = listPresets(await loadPresets(opts.presetsPath));
+    const at = presets.findIndex((p) => p.name === focus);
+    const presetCursor =
+      at !== -1 ? at : Math.max(0, Math.min(state.presetCursor, presets.length - 1));
+    state = { ...state, presets, presetCursor, active, message };
+  }
+
   async function processKey(key: string): Promise<void> {
     const { state: next, effect } = handleKey(state, key);
     state = next;
 
     if (effect) {
-      if (effect.kind === "savePreset") {
-        await savePreset(opts.presetsPath, effect.name, state.stack);
-        state = { ...state, presets: presetNames(await loadPresets(opts.presetsPath)) };
-        setMessage(`saved preset "${effect.name}"`);
-      } else if (effect.kind === "loadPreset") {
-        const presets = await loadPresets(opts.presetsPath);
-        const name = presetNames(presets)[effect.index];
-        const loaded = name ? presets.presets[name] : undefined;
-        if (name && loaded) {
-          state = { ...state, stack: loaded };
-          scheduleApply();
-          setMessage(`loaded "${name}"`);
+      switch (effect.kind) {
+        case "savePreset":
+          await savePreset(opts.presetsPath, effect.name, state.stack);
+          await presetsChanged(effect.name, effect.name, `saved preset "${effect.name}"`);
+          break;
+        case "renamePreset": {
+          await renamePreset(opts.presetsPath, effect.from, effect.to);
+          const active = state.active === effect.from ? effect.to : state.active;
+          await presetsChanged(effect.to, active, `renamed to "${effect.to}"`);
+          break;
         }
-      } else {
-        await effects[effect.kind]?.();
+        case "deletePreset": {
+          await deletePreset(opts.presetsPath, effect.name);
+          const active = state.active === effect.name ? null : state.active;
+          await presetsChanged(null, active, `deleted preset "${effect.name}"`);
+          break;
+        }
+        default:
+          await effects[effect.kind]?.();
       }
+    }
+
+    // A preset can name a shader that is not on disk. Give it a row, so the
+    // broken stack has a visible cause and can be unticked.
+    const known = new Set(state.shaders.map((s) => s.relPath));
+    if (state.stack.some((p) => !known.has(p))) {
+      state = { ...state, shaders: await loadShaders(opts, state.stack) };
     }
 
     if (quit) done();
@@ -337,10 +393,28 @@ const parsed = parseArgs(process.argv.slice(2));
 if ("error" in parsed) die(parsed.error);
 
 const opts = parsed as Options;
-if (opts.preset !== null) {
-  await runPreset(opts, opts.preset);
-} else {
+const [name = "", newName = ""] = opts.names;
+try {
   switch (opts.command) {
+    case "preset":
+      await runPreset(opts, name);
+      break;
+    case "savePreset": {
+      if (!name.trim()) die("a preset needs a name");
+      const stack = readShaderPaths(await readConfig(opts.configPath));
+      await savePreset(opts.presetsPath, name.trim(), stack);
+      process.stdout.write(`saved "${name.trim()}" (${stack.length})\n`);
+      break;
+    }
+    case "deletePreset":
+      await deletePreset(opts.presetsPath, name);
+      process.stdout.write(`deleted "${name}"\n`);
+      break;
+    case "renamePreset":
+      if (!newName.trim()) die("a preset needs a name");
+      await renamePreset(opts.presetsPath, name, newName.trim());
+      process.stdout.write(`renamed "${name}" to "${newName.trim()}"\n`);
+      break;
     case "help":
       process.stdout.write(HELP);
       break;
@@ -361,4 +435,6 @@ if (opts.preset !== null) {
       await runTui(opts);
       break;
   }
+} catch (err) {
+  die((err as Error).message);
 }

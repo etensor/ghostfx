@@ -244,3 +244,33 @@ test("re-applying the current stack does not spend a backup", async () => {
   const backups = await Array.fromAsync(new Bun.Glob("**/config.ghostty.*").scan({ cwd: join(stateDir, "..") }));
   expect(backups).toEqual([]);
 });
+
+test("presets can be saved, renamed, listed and deleted from the command line", async () => {
+  const { configDir, shaderDir, configPath } = await sandbox(
+    "custom-shader = shaders/ghostty/a.glsl\n",
+    ["a"],
+  );
+  const presets = join(configDir, "presets.json");
+  const at = ["--config", configPath, "--shaders", shaderDir, "--presets", presets];
+
+  expect((await run(["--save-preset", "one", ...at])).code).toBe(0);
+  expect((await run(["--rename-preset", "one", "two", ...at])).code).toBe(0);
+  expect((await run(["--list", ...at])).stdout).toMatch(/presets:\n  two \(1\)/);
+  expect((await run(["--delete-preset", "two", ...at])).code).toBe(0);
+  expect(await Bun.file(presets).json()).toEqual({ presets: {} });
+
+  const again = await run(["--delete-preset", "two", ...at]);
+  expect(again.code).toBe(1);
+  expect(again.stderr).toContain("two");
+});
+
+test("a preset name that is an object builtin is just an unknown preset", async () => {
+  const { configDir, shaderDir, configPath, stateDir } = await sandbox("font-size = 12\n");
+  const r = await run([
+    "--preset", "constructor",
+    "--config", configPath, "--shaders", shaderDir, "--state", stateDir,
+    "--presets", join(configDir, "none.json"),
+  ]);
+  expect(r.code).toBe(1);
+  expect(r.stderr).toMatch(/no preset named/);
+});

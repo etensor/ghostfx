@@ -93,6 +93,10 @@ export function decodeKey(data: string): string {
     case "\x7f":
     case "\b":
       return "backspace";
+    case "\x1b[3~":
+      return "delete";
+    case "\x15":
+      return "ctrl-u";
     case " ":
       return "space";
     case "\x03":

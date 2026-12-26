@@ -30,7 +30,11 @@ const base: AppState = {
   mode: "list",
   input: "",
   message: null,
+  home: "list",
+  confirm: null,
   presets: [],
+  presetCursor: 0,
+  active: null,
   width: 84,
   height: 30,
   version: "1.4.0",
@@ -166,7 +170,7 @@ test("the list scrolls so the selection stays visible in a short window", () => 
 });
 
 test("saved presets are listed with the number key that loads them", () => {
-  const out = frame({ presets: ["focus", "showoff"] });
+  const out = frame({ presets: [{ name: "focus", paths: [] }, { name: "showoff", paths: [] }] });
   expect(out).toMatch(/1\s*focus/);
   expect(out).toMatch(/2\s*showoff/);
 });
@@ -207,4 +211,49 @@ test("the selection stays visible as a growing stack squeezes the list", () => {
   const stack = many.slice(0, 6).map((s) => s.relPath);
   const out = frame({ shaders: many, stack, cursor: rows - 1, scroll: 0, height: 24 });
   expect(out).toContain(`▸ ○ s${rows - 1}_`);
+});
+
+const PRESETS = [
+  { name: "calm", paths: [SHADERS[0]!.relPath] },
+  { name: "loud", paths: [SHADERS[1]!.relPath, "shaders/ghostty/gone.glsl"] },
+];
+
+test("the preset manager shows what the selected preset contains, flagging lost files", () => {
+  const out = frame({ mode: "presets", home: "presets", presets: PRESETS, presetCursor: 1 });
+  expect(out).toMatch(/▸ 2 loud/);
+  expect(out).toContain("cursor_blaze.glsl");
+  expect(out).toMatch(/gone\.glsl ⚠ missing/);
+  expect(out).not.toContain("cursor_warp.glsl");
+});
+
+test("the loaded preset is marked, and marked again once the stack drifts from it", () => {
+  const over = { mode: "presets", home: "presets", presets: PRESETS, active: "calm" } as const;
+  expect(frame({ ...over, stack: PRESETS[0]!.paths })).toMatch(/calm.*loaded\n/);
+  expect(frame({ ...over, stack: [] })).toMatch(/calm.*loaded, modified/);
+  expect(frame({ presets: PRESETS, active: "calm", stack: [] })).toContain("calm*");
+});
+
+test("a delete question stays on top of the manager so you can see what is going", () => {
+  const out = frame({
+    mode: "confirm",
+    home: "presets",
+    presets: PRESETS,
+    confirm: { question: 'delete preset "calm"?', effect: { kind: "deletePreset", name: "calm" } },
+  });
+  expect(out).toContain('delete preset "calm"? y/n');
+  expect(out).toContain("cursor_warp.glsl");
+});
+
+test("the manager fits any window and keeps a long list's selection in view", () => {
+  const presets = Array.from({ length: 30 }, (_, i) => ({ name: `p${i}_`, paths: PRESETS[1]!.paths }));
+  for (let height = 16; height <= 40; height++) {
+    const out = frame({ mode: "presets", home: "presets", presets, presetCursor: 29, height });
+    expect(out.split("\n").length).toBeLessThanOrEqual(height);
+    expect(out).toContain("p29_");
+    expect(out).toContain("d delete");
+  }
+});
+
+test("the save prompt offers the loaded preset's name", () => {
+  expect(frame({ mode: "save", presets: PRESETS, active: "calm" })).toMatch(/calm — enter updates it/);
 });

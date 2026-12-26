@@ -3,7 +3,13 @@ import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { loadPresets, presetNames, savePreset, deletePreset } from "../src/presets";
+import {
+  deletePreset,
+  loadPresets,
+  presetNames,
+  renamePreset,
+  savePreset,
+} from "../src/presets";
 
 const tmp = async (name = "presets.json") => join(await mkdtemp(join(tmpdir(), "ghostfx-p-")), name);
 
@@ -78,4 +84,39 @@ test("deleting a preset removes it and leaves the others", async () => {
   await savePreset(file, "loud", ["b.glsl"]);
   await deletePreset(file, "focus");
   expect(presetNames(await loadPresets(file))).toEqual(["loud"]);
+});
+
+test("renaming keeps the stack and drops the old name", async () => {
+  const file = await tmp();
+  await savePreset(file, "delete", ["b.glsl", "a.glsl"]);
+  await renamePreset(file, "delete", "cozy");
+  expect((await loadPresets(file)).presets).toEqual({ cozy: ["b.glsl", "a.glsl"] });
+});
+
+test("renaming onto an existing preset is refused and changes nothing", async () => {
+  const file = await tmp();
+  await savePreset(file, "a", ["a.glsl"]);
+  await savePreset(file, "b", ["b.glsl"]);
+  expect(renamePreset(file, "a", "b")).rejects.toThrow(/already exists/);
+  expect((await loadPresets(file)).presets).toEqual({ a: ["a.glsl"], b: ["b.glsl"] });
+});
+
+test("saving over a corrupt file refuses instead of wiping it", async () => {
+  // One stray comma in a hand edit must not cost every preset in the file.
+  const file = await tmp();
+  const broken = '{ "presets": { "precious": ["a.glsl"], } }';
+  await writeFile(file, broken);
+  expect(savePreset(file, "new", [])).rejects.toThrow(/nothing was changed/);
+  expect(await Bun.file(file).text()).toBe(broken);
+});
+
+test("edits carry through entries and keys they do not understand", async () => {
+  const file = await tmp();
+  await writeFile(file, JSON.stringify({ note: "mine", presets: { odd: 7, a: ["a.glsl"] } }));
+  await deletePreset(file, "a");
+  expect(await Bun.file(file).json()).toEqual({ note: "mine", presets: { odd: 7 } });
+});
+
+test("deleting a name that is not there says so", async () => {
+  expect(deletePreset(await tmp(), "ghost")).rejects.toThrow(/no preset named "ghost"/);
 });

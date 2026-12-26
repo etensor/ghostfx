@@ -1,4 +1,6 @@
+import type { Preset } from "../presets";
 import type { Shader, ShaderClass } from "../shaders";
+import type { Effect } from "./app";
 import { bold, dim, paint, RESET, REVERSE } from "./theme";
 
 export interface AppState {
@@ -7,10 +9,17 @@ export interface AppState {
   cursor: number;
   scroll: number;
   live: boolean;
-  mode: "list" | "help" | "save";
+  mode: "list" | "presets" | "help" | "save" | "rename" | "confirm";
+  /** The screen a prompt was opened from, and returns to. */
+  home: "list" | "presets";
+  /** What a confirm prompt is asking, and what happens on yes. */
+  confirm: { question: string; effect: Effect } | null;
   input: string;
   message: string | null;
-  presets: string[];
+  presets: Preset[];
+  presetCursor: number;
+  /** Name of the preset the stack was last loaded from or saved to. */
+  active: string | null;
   width: number;
   height: number;
   version: string;
@@ -25,6 +34,19 @@ const MAX_PREVIEW_ROWS = 5;
 /** The preview gives way before the list does, so a short window can still browse. */
 const MIN_LIST_ROWS = 4;
 const MAX_NAME_WIDTH = 30;
+
+/** The preset being worked on, if it still exists. */
+export function activePreset(s: AppState): Preset | null {
+  return s.presets.find((p) => p.name === s.active) ?? null;
+}
+
+const samePaths = (a: string[], b: string[]) =>
+  a.length === b.length && a.every((path, i) => path === b[i]);
+
+export function isModified(s: AppState): boolean {
+  const preset = activePreset(s);
+  return preset !== null && !samePaths(preset.paths, s.stack);
+}
 
 function previewHeight(height: number, stackSize: number): number {
   const room = Math.min(MAX_PREVIEW_ROWS, height - FIXED_ROWS - MIN_LIST_ROWS);
@@ -136,17 +158,21 @@ function listRows(s: AppState): string[] {
   });
 }
 
-function previewRows(s: AppState): string[] {
-  if (s.stack.length === 0) {
+function previewRows(s: AppState, stack: string[]): string[] {
+  if (stack.length === 0) {
     return [`  ${dim("no shaders in the stack — applying removes every custom-shader line")}`];
   }
 
-  const budget = previewHeight(s.height, s.stack.length);
+  const budget = previewHeight(s.height, stack.length);
   // The last row becomes the "and more" line when they do not all fit.
-  const shown = s.stack.slice(0, s.stack.length > budget ? budget - 1 : budget);
-  const rows = shown.map((relPath) => `  ${dim("custom-shader = ")}${paint("text", relPath)}`);
-  if (s.stack.length > shown.length) {
-    rows.push(`  ${dim(`… and ${s.stack.length - shown.length} more`)}`);
+  const shown = stack.slice(0, stack.length > budget ? budget - 1 : budget);
+  const usable = new Set(s.shaders.filter((sh) => sh.klass !== "missing").map((sh) => sh.relPath));
+  const rows = shown.map((relPath) => {
+    const gone = usable.has(relPath) ? "" : ` ${paint("broken", "⚠ missing")}`;
+    return `  ${dim("custom-shader = ")}${paint("text", relPath)}${gone}`;
+  });
+  if (stack.length > shown.length) {
+    rows.push(`  ${dim(`… and ${stack.length - shown.length} more`)}`);
   }
   return rows;
 }
@@ -174,14 +200,47 @@ function hintRow(s: AppState): string {
   return hint ? `  ${paint("accent", `↑ ${hint}`)}` : "";
 }
 
+const passCount = (n: number) => (n === 1 ? "1 pass" : `${n} passes`);
+
+function presetRows(s: AppState): string[] {
+  if (s.presets.length === 0) {
+    return [
+      "",
+      `  ${paint("dim", "No presets yet.")}`,
+      `  ${dim("Tick some shaders, then press s to save the stack under a name.")}`,
+    ];
+  }
+
+  const selected = s.presets[s.presetCursor];
+  const rows = visibleRows(s.height, selected?.paths.length ?? 0);
+  const scroll = fitScroll(0, s.presetCursor, rows, s.presets.length);
+  const nameWidth = Math.min(MAX_NAME_WIDTH, Math.max(8, s.width - 36));
+
+  return s.presets.slice(scroll, scroll + rows).map((preset, i) => {
+    const index = scroll + i;
+    const isSelected = index === s.presetCursor;
+    const sel = isSelected ? paint("accent", "▸") : " ";
+    const key = index < 9 ? paint("accent", String(index + 1)) : " ";
+    const name = fit(preset.name, nameWidth);
+    const label = isSelected ? bold(name) : paint("text", name);
+    const count = dim(fit(passCount(preset.paths.length), 9));
+    const state =
+      preset.name !== s.active ? "" : paint("ok", isModified(s) ? "loaded, modified" : "loaded");
+    return ` ${sel} ${key} ${label} ${count} ${state}`;
+  });
+}
+
 function statusRow(s: AppState): string {
   const n = s.stack.length;
-  const passes = n === 1 ? "1 pass" : `${n} passes`;
-  const parts = [paint(n === 0 ? "dim" : "ok", passes)];
+  const parts = [paint(n === 0 ? "dim" : "ok", passCount(n))];
   if (s.presets.length > 0) {
     const listed = s.presets
       .slice(0, 9)
-      .map((name, i) => `${paint("accent", String(i + 1))} ${paint("text", name)}`)
+      .map(({ name }, i) => {
+        const label =
+          name === s.active ? bold(name + (isModified(s) ? "*" : "")) : paint("text", name);
+        return `${paint("accent", String(i + 1))} ${label}`;
+      })
       .join(dim(" "));
     parts.push(`${dim("presets:")} ${listed}`);
   }
@@ -189,9 +248,21 @@ function statusRow(s: AppState): string {
 }
 
 function footer(s: AppState): string {
+  const block = `${REVERSE} ${RESET}`;
   if (s.message) return `  ${paint("accent", s.message)}`;
-  if (s.mode === "save") return `  ${bold("save preset:")} ${paint("text", s.input)}${REVERSE} ${RESET}`;
-  return `  ${dim("space toggle · J/K order · w window · s save · 0 clear · ? help · q quit")}`;
+  if (s.mode === "save") {
+    const target = activePreset(s);
+    const ghost = s.input === "" && target ? dim(` ${target.name} — enter updates it, or type a new name`) : "";
+    return `  ${bold("save preset:")} ${paint("text", s.input)}${block}${ghost}`;
+  }
+  if (s.mode === "rename") return `  ${bold("rename to:")} ${paint("text", s.input)}${block}`;
+  if (s.mode === "confirm" && s.confirm) {
+    return `  ${paint("accent", s.confirm.question)} ${bold("y")}${dim("/n")}`;
+  }
+  if (s.mode === "presets") {
+    return `  ${dim("enter load · e edit · u update · r rename · d delete · esc back")}`;
+  }
+  return `  ${dim("space toggle · J/K order · w window · s save · p presets · ? help · q quit")}`;
 }
 
 function selectedDetail(s: AppState): string {
@@ -219,14 +290,19 @@ function helpRows(): string[] {
     `  ${paint("accent", "w")}           throwaway window running this stack, config untouched`,
     `  ${paint("accent", "s")}           save the current stack as a preset`,
     `  ${paint("accent", "1-9")}         load a preset`,
+    `  ${paint("accent", "p")}           manage presets: load, edit, update, rename, delete`,
     `  ${paint("accent", "0")}           clear the stack and apply`,
     `  ${paint("accent", "r")}           re-read the shader directory`,
     `  ${paint("accent", "q / esc")}     quit`,
     "",
     `  ${dim("Shaders chain in order: the first is innermost, the last is outermost.")}`,
-    `  ${dim("A throwaway window runs as a separate ghostty process, so it gets its")}`,
-    `  ${dim("own taskbar entry and its own tabs.")}`,
+    `  ${dim("A throwaway window is a separate ghostty process with its own tabs.")}`,
   ];
+}
+
+function titleRow(s: AppState, title: string, count: string): string {
+  const gap = Math.max(1, s.width - title.length - count.length - 4);
+  return `  ${dim(title)}${" ".repeat(gap)}${dim(count)}`;
 }
 
 export function render(s: AppState): string {
@@ -234,18 +310,30 @@ export function render(s: AppState): string {
     return `ghostfx needs a bigger window (${MIN_WIDTH}x${MIN_HEIGHT} or more)`;
   }
 
+  const onPresets = s.mode === "presets" || (s.mode !== "list" && s.home === "presets");
   const lines: string[] =
     s.mode === "help"
       ? [header(s), "", ...helpRows()]
+      : onPresets
+        ? [
+            header(s),
+            "",
+            titleRow(s, "PRESETS", `${s.presets.length} saved`),
+            ...presetRows(s),
+            "",
+            ...previewRows(s, s.presets[s.presetCursor]?.paths ?? []).filter(() => s.presets.length > 0),
+            "",
+            footer(s),
+          ]
       : [
           header(s),
           "",
-          `  ${dim("SHADERS")}${" ".repeat(Math.max(1, s.width - 11 - String(s.shaders.length).length - 7))}${dim(`${s.shaders.length} found`)}`,
+          titleRow(s, "SHADERS", `${s.shaders.length} found`),
           ...listRows(s),
           "",
           selectedDetail(s),
           "",
-          ...previewRows(s),
+          ...previewRows(s, s.stack),
           "",
           // Always occupies a row, hint or not, so the chrome height is constant
           // and render's list budget stays in step with visibleRows().

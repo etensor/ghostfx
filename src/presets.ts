@@ -1,5 +1,12 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
+
+import { writeConfigAtomic } from "./config";
+
+export interface Preset {
+  name: string;
+  paths: string[];
+}
 
 export interface PresetFile {
   presets: Record<string, string[]>;
@@ -41,19 +48,59 @@ export function presetNames(pf: PresetFile): string[] {
   return Object.keys(pf.presets).sort();
 }
 
-async function write(file: string, pf: PresetFile): Promise<void> {
+export function listPresets(pf: PresetFile): Preset[] {
+  return presetNames(pf).map((name) => ({ name, paths: pf.presets[name]! }));
+}
+
+const isRecord = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+
+/**
+ * Writing is stricter than reading. `loadPresets` shrugs at a file it cannot
+ * parse, but saving over that shrug would replace everything in it with one
+ * preset, so an edit refuses instead. Entries it does not understand are carried
+ * through untouched.
+ */
+async function edit(
+  file: string,
+  change: (entries: Map<string, unknown>) => void,
+): Promise<void> {
+  let raw: unknown = { presets: {} };
+  if (await Bun.file(file).exists()) {
+    try {
+      raw = JSON.parse(await Bun.file(file).text());
+    } catch {
+      raw = null;
+    }
+  }
+  if (!isRecord(raw) || !isRecord(raw["presets"] ?? {})) {
+    throw new Error(`${file} is not a presets file — fix or remove it, nothing was changed`);
+  }
+
+  const entries = new Map(Object.entries((raw["presets"] ?? {}) as Record<string, unknown>));
+  change(entries);
+  const next = { ...raw, presets: Object.fromEntries(entries) };
   await mkdir(dirname(file), { recursive: true });
-  await writeFile(file, JSON.stringify(pf, null, 2) + "\n");
+  await writeConfigAtomic(file, JSON.stringify(next, null, 2) + "\n");
 }
 
 export async function savePreset(file: string, name: string, relPaths: string[]): Promise<void> {
-  const pf = await loadPresets(file);
-  pf.presets[name] = [...new Set(relPaths)];
-  await write(file, pf);
+  await edit(file, (entries) => entries.set(name, [...new Set(relPaths)]));
 }
 
 export async function deletePreset(file: string, name: string): Promise<void> {
-  const pf = await loadPresets(file);
-  delete pf.presets[name];
-  await write(file, pf);
+  await edit(file, (entries) => {
+    if (!entries.delete(name)) throw new Error(`no preset named "${name}"`);
+  });
+}
+
+/** Refuses to land on an existing name: that would be a delete in disguise. */
+export async function renamePreset(file: string, from: string, to: string): Promise<void> {
+  if (from === to) return;
+  await edit(file, (entries) => {
+    if (!entries.has(from)) throw new Error(`no preset named "${from}"`);
+    if (entries.has(to)) throw new Error(`a preset named "${to}" already exists`);
+    entries.set(to, entries.get(from));
+    entries.delete(from);
+  });
 }
