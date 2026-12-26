@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import {
   backupConfig,
@@ -96,6 +96,13 @@ function parseArgs(argv: string[]): Options | { error: string } {
   return opts;
 }
 
+// `ghostfx --list | head` closes stdout while we are still writing. That is an
+// ordinary pipeline, not an error, so exit quietly instead of throwing EPIPE.
+process.stdout.on("error", (err: NodeJS.ErrnoException) => {
+  if (err.code === "EPIPE") process.exit(0);
+  throw err;
+});
+
 // A function declaration, not a const arrow: TypeScript only propagates the
 // `never` return (and so only narrows after a call) for the declaration form.
 function die(message: string): never {
@@ -135,13 +142,17 @@ function makeApplier(opts: Options) {
 }
 
 async function loadShaders(opts: Options, stack: string[]): Promise<Shader[]> {
-  const found = await listShaders(opts.shaderDir, join(opts.shaderDir, "..", ".."));
+  // Ghostty resolves a relative custom-shader path against the directory holding
+  // the config file, so that is the only correct base. Deriving it from the
+  // shader directory's layout happens to work for the default
+  // <config dir>/shaders/ghostty and breaks for every other --shaders value.
+  const configDir = dirname(opts.configPath);
+
+  const found = await listShaders(opts.shaderDir, configDir);
   const known = new Set(found.map((s) => s.relPath));
   // A path in the config with no file behind it still gets a row, so a broken
   // stack always has a visible cause instead of silently rendering nothing.
-  const ghosts = stack
-    .filter((p) => !known.has(p))
-    .map((p) => missingShader(p, join(opts.shaderDir, "..", "..")));
+  const ghosts = stack.filter((p) => !known.has(p)).map((p) => missingShader(p, configDir));
   return [...found, ...ghosts];
 }
 
@@ -165,7 +176,11 @@ async function runList(opts: Options): Promise<void> {
   for (const shader of shaders) {
     const position = stack.indexOf(shader.relPath);
     const mark = position === -1 ? " " : String(position + 1);
-    process.stdout.write(`  ${mark} ${shader.name.padEnd(28)} ${shader.klass}\n`);
+    // The relative path is what goes in the config, so print it rather than
+    // making the reader reconstruct it from the name.
+    process.stdout.write(
+      `  ${mark} ${shader.klass.padEnd(8)} ${shader.relPath}\n`,
+    );
   }
 }
 

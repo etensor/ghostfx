@@ -147,6 +147,70 @@ test("a write makes a backup first", async () => {
   );
 });
 
+test("shader paths are written relative to the config file, not the shader dir's grandparent", async () => {
+  // Ghostty resolves a relative custom-shader path against the directory holding
+  // the config. Deriving it from the shader directory's layout breaks the moment
+  // --shaders points somewhere other than <config dir>/shaders/ghostty.
+  const configDir = await mkdtemp(join(tmpdir(), "ghostfx-rel-"));
+  const shaderDir = join(configDir, "myshaders");
+  await mkdir(shaderDir, { recursive: true });
+  const configPath = join(configDir, "config.ghostty");
+  await writeFile(configPath, "font-size = 12\n");
+  await writeFile(
+    join(shaderDir, "a.glsl"),
+    `void mainImage(out vec4 c, in vec2 p){ iCurrentCursor; c = vec4(1); }\n`.padEnd(400, "/"),
+  );
+
+  const r = await run(["--list", "--config", configPath, "--shaders", shaderDir]);
+
+  expect(r.code).toBe(0);
+  // Relative to the config's own directory, not the shader dir's grandparent,
+  // which would prefix the config directory's own name.
+  expect(r.stdout).toMatch(/\s myshaders\/a\.glsl$/m);
+  const presets = join(configDir, "presets.json");
+  await writeFile(presets, JSON.stringify({ presets: { one: ["myshaders/a.glsl"] } }));
+  await run([
+    "--preset", "one",
+    "--config", configPath,
+    "--shaders", shaderDir,
+    "--presets", presets,
+    "--state", join(configDir, "state"),
+  ]);
+  expect(await Bun.file(configPath).text()).toContain("custom-shader = myshaders/a.glsl");
+});
+
+test("a shader dir outside the config tree still resolves to a usable path", async () => {
+  const configDir = await mkdtemp(join(tmpdir(), "ghostfx-out-"));
+  const shaderDir = await mkdtemp(join(tmpdir(), "ghostfx-sh-"));
+  const configPath = join(configDir, "config.ghostty");
+  await writeFile(configPath, "font-size = 12\n");
+  await writeFile(
+    join(shaderDir, "b.glsl"),
+    `void mainImage(out vec4 c, in vec2 p){ c = vec4(1); }\n`.padEnd(400, "/"),
+  );
+
+  const r = await run(["--list", "--config", configPath, "--shaders", shaderDir]);
+  expect(r.code).toBe(0);
+  // Relative from the config dir means ../<dir>/b.glsl — which Ghostty accepts.
+  expect(r.stdout).toMatch(/\.\.\/.*b\.glsl/);
+});
+
+test("--list survives its output being piped into head", async () => {
+  // `ghostfx --list | head` closes stdout early. An unhandled EPIPE turns an
+  // ordinary pipeline into a crash with a stack trace.
+  const { shaderDir, configPath } = await sandbox(
+    "font-size = 12\n",
+    Array.from({ length: 40 }, (_, i) => `s${i}`),
+  );
+  const proc = Bun.spawn(
+    ["sh", "-c", `bun ${CLI} --list --config ${configPath} --shaders ${shaderDir} | head -2`],
+    { stdout: "pipe", stderr: "pipe" },
+  );
+  const stderr = await new Response(proc.stderr).text();
+  await proc.exited;
+  expect(stderr).not.toMatch(/EPIPE/);
+});
+
 test("--help explains the ordering rule, which is the one surprising thing", async () => {
   const r = await run(["--help"]);
   expect(r.code).toBe(0);
