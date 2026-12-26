@@ -16,6 +16,22 @@ ln -sf "$REPO/src/cli.ts" "$TARGET"
 
 echo "installed: $TARGET -> $REPO/src/cli.ts"
 
+# Linked rather than copied, so a git pull updates them. Anything already there
+# under the same name is yours and stays.
+SHADER_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/ghostty/shaders/ghostty"
+mkdir -p "$SHADER_DIR"
+for src in "$REPO"/shaders/*.glsl; do
+  dest="$SHADER_DIR/$(basename "$src")"
+  if [ "$(readlink "$dest" || true)" = "$src" ]; then
+    continue
+  elif [ -e "$dest" ] || [ -L "$dest" ]; then
+    echo "kept:      $dest (already exists)"
+  else
+    ln -s "$src" "$dest"
+    echo "shader:    $dest"
+  fi
+done
+
 case ":$PATH:" in
   *":$BIN_DIR:"*) ;;
   *) echo "note: $BIN_DIR is not on your PATH — add it to use 'ghostfx' from anywhere" >&2 ;;

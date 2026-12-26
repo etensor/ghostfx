@@ -19,6 +19,11 @@ export interface Shader {
 }
 
 const CURSOR_UNIFORMS = /iCurrentCursor|iPreviousCursor|iTimeCursorChange/;
+/**
+ * A backdrop that merely reacts to the cursor uses the same uniforms as a cursor
+ * trail, so the source can settle it with a `// ghostfx: screen` comment.
+ */
+const DECLARED_CLASS = /^\s*\/\/\s*ghostfx:\s*(cursor|screen)\b/m;
 const HTTP_STATUS_LINE = /^\s*\d{3}:\s/;
 const MIN_PLAUSIBLE_BYTES = 50;
 
@@ -30,6 +35,8 @@ export function classifySource(src: string, size: number): ShaderClass {
     HTTP_STATUS_LINE.test(src);
 
   if (broken) return "broken";
+  const declared = src.match(DECLARED_CLASS)?.[1];
+  if (declared) return declared as "cursor" | "screen";
   return CURSOR_UNIFORMS.test(src) ? "cursor" : "screen";
 }
 

@@ -26,7 +26,7 @@ change on demand.
   ↑ screen effects usually go last
   2 passes · presets: 1 focus 2 showoff
 
-  space toggle · J/K order · w window · s save · 0 clear · ? help · q quit
+  space toggle · J/K order · w window · s save · p presets · ? help · q quit
 ```
 
 The tick mark is the position number, so the order you tick things in *is* the
@@ -42,7 +42,9 @@ git clone https://github.com/etensor/ghostfx
 cd ghostfx && ./install.sh
 ```
 
-That symlinks `src/cli.ts` into `~/.local/bin/ghostfx`. There is no build step.
+That symlinks `src/cli.ts` into `~/.local/bin/ghostfx`, and the bundled backdrops
+into `~/.config/ghostty/shaders/ghostty/`. A shader already there under the same name
+is left alone. There is no build step.
 
 ## Order matters, and this is the rule
 
@@ -64,18 +66,42 @@ usual order and never enforces it.
 | `L` | live mode: write and reload on every change |
 | `a` | apply now (when live is off) |
 | `w` | throwaway window running this stack, config untouched |
-| `s` | save the current stack as a preset |
+| `s` | save the current stack as a preset; `enter` alone saves back to the loaded one |
+| `p` | manage presets |
 | `1`–`9` | load a preset |
 | `0` | clear the stack and apply |
 | `r` | re-read the shader directory |
 | `?` | help |
 | `q` / `esc` | quit |
 
+## Presets
+
+`p` opens the manager. It shows what each preset contains and flags any shader that
+has since gone missing.
+
+| Key | Action |
+|---|---|
+| `enter` | load it, and stay here, so you can flick through looks |
+| `e` | edit: load it and go to the stack; `s` `enter` saves it back |
+| `u` | update it to the current stack |
+| `r` | rename |
+| `d` | delete |
+| `esc` | back |
+
+Deleting, updating and saving over a different preset ask first. In the status line
+the loaded preset is bold, with a `*` once the stack has drifted from it.
+
+They live in `~/.config/ghostfx/presets.json`. If a hand edit leaves that file
+unparseable, ghostfx refuses to write to it rather than replace what is in there.
+
 ## Non-interactive
 
 ```bash
-ghostfx --list             # print the stack and every available shader
+ghostfx --list             # print the stack, every available shader and preset
 ghostfx --preset showoff   # apply a saved preset and exit
+ghostfx --save-preset NAME           # save the configured stack, replacing NAME
+ghostfx --rename-preset OLD NEW
+ghostfx --delete-preset NAME
 ghostfx --clear            # remove every custom-shader line
 ghostfx --revert           # restore the most recent backup
 ```
@@ -132,6 +158,9 @@ actually happens — a download that saved an error page as `.glsl` — and it m
 because Ghostty compiles the chain as one pipeline, so a single bad file takes every
 other shader down with it.
 
+A shader that reads the cursor is taken for a cursor effect. If yours is really a
+backdrop, a `// ghostfx: screen` comment says so.
+
 This is **not** a GLSL compile. A real one needs a GL context, and Ghostty's
 ShaderToy dialect (no `#version`, implicit uniforms) makes `glslangValidator`
 false-positive on perfectly good shaders. A shader ghostfx calls fine can still fail
@@ -139,8 +168,24 @@ to compile.
 
 ## Shaders
 
-ghostfx ships none. It reads whatever `.glsl` files are in
-`~/.config/ghostty/shaders/ghostty/`, so it picks up anything you add.
+ghostfx reads whatever `.glsl` files are in `~/.config/ghostty/shaders/ghostty/`, so it
+picks up anything you add. Four come with it.
+
+![mandelbrot, orbitals, sierpinski and threebody running in Ghostty](docs/backdrops.jpg)
+
+| Shader | What is going on | What typing does |
+|---|---|---|
+| `mandelbrot` | the Julia set of a point riding the edge of the Mandelbrot set, with a map in the corner | moves the point, so the fractal reshapes as you cross a line |
+| `orbitals` | a hydrogen atom moving through 2p 3d 4f 5d 4p 3s, sloshing between states | emits a photon in a Balmer-line colour; the cloud flares as it passes |
+| `sierpinski` | an endless zoom, drawn by testing `u AND v == 0` bit by bit | sends a shock out from the cursor |
+| `threebody` | the figure-eight solution to the three-body problem, with its gravitational field | the cursor is a fourth mass, heavier for a moment on each key |
+
+They take their colours from your theme, draw only on empty background, and dim
+around text. Each has its knobs at the top of the file, `STRENGTH` first. Put them
+after cursor effects. At 1080p on an Intel HD 530 they cost 5 to 11 ms a frame, so run
+one at a time on integrated graphics.
+
+More to add:
 
 - [sahaj-b/ghostty-cursor-shaders](https://github.com/sahaj-b/ghostty-cursor-shaders) — cursor effects
 - [m-ahdal/ghostty-shaders](https://github.com/m-ahdal/ghostty-shaders) — screen effects
