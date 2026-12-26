@@ -83,41 +83,54 @@ export async function writeConfigAtomic(configPath: string, text: string): Promi
   }
 }
 
-/** Colons are stripped so the name is safe on every filesystem; the ISO prefix keeps it sortable. */
-export function backupPath(stateDir: string, now: Date): string {
-  const stamp = now.toISOString().replace(/:/g, "-").replace(/\.\d+Z$/, "");
-  return join(stateDir, BACKUP_PREFIX + stamp);
+/**
+ * Backups are namespaced by a digest of the config's absolute path. Without that,
+ * every config that ever got backed up into one state directory shares a pool, and
+ * `--revert` — which restores the newest — could write a backup taken from some
+ * other config over your real one.
+ */
+function configTag(configPath: string): string {
+  return new Bun.CryptoHasher("sha256").update(configPath).digest("hex").slice(0, 8);
 }
 
-export async function backupConfig(configPath: string, stateDir: string, now = new Date()): Promise<string> {
+/** Colons are stripped so the name is safe on every filesystem; the ISO stamp keeps it sortable. */
+export function backupPath(stateDir: string, configPath: string, now: Date): string {
+  const stamp = now.toISOString().replace(/:/g, "-").replace(/\.\d+Z$/, "");
+  return join(stateDir, `${BACKUP_PREFIX}${configTag(configPath)}.${stamp}`);
+}
+
+export async function backupConfig(
+  configPath: string,
+  stateDir: string,
+  now = new Date(),
+): Promise<string> {
   await mkdir(stateDir, { recursive: true });
-  const dest = backupPath(stateDir, now);
+  const dest = backupPath(stateDir, configPath, now);
   await copyFile(configPath, dest);
   return dest;
 }
 
-export async function pruneBackups(stateDir: string, keep: number): Promise<void> {
-  let entries: string[];
+async function backupsFor(stateDir: string, configPath: string): Promise<string[]> {
   try {
-    entries = await readdir(stateDir);
+    const prefix = `${BACKUP_PREFIX}${configTag(configPath)}.`;
+    return (await readdir(stateDir)).filter((e) => e.startsWith(prefix)).sort();
   } catch {
-    return;
+    return [];
   }
+}
 
-  const backups = entries.filter((e) => e.startsWith(BACKUP_PREFIX)).sort();
+export async function pruneBackups(
+  stateDir: string,
+  configPath: string,
+  keep: number,
+): Promise<void> {
+  const backups = await backupsFor(stateDir, configPath);
   const doomed = backups.slice(0, Math.max(0, backups.length - keep));
   await Promise.all(doomed.map((name) => unlink(join(stateDir, name))));
 }
 
-export async function listBackups(stateDir: string): Promise<string[]> {
-  try {
-    const entries = await readdir(stateDir);
-    return entries
-      .filter((e) => e.startsWith(BACKUP_PREFIX))
-      .sort()
-      .reverse()
-      .map((e) => join(stateDir, e));
-  } catch {
-    return [];
-  }
+/** Newest first. */
+export async function listBackups(stateDir: string, configPath: string): Promise<string[]> {
+  const backups = await backupsFor(stateDir, configPath);
+  return backups.reverse().map((e) => join(stateDir, e));
 }

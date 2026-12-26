@@ -5,6 +5,7 @@ import { join } from "node:path";
 
 import {
   backupPath,
+  listBackups,
   pruneBackups,
   readShaderPaths,
   spliceShaderLines,
@@ -152,33 +153,70 @@ test("writeConfigAtomic replaces the file and leaves no temp file behind", async
 });
 
 test("backupPath is filesystem-safe and sorts chronologically", () => {
-  const a = backupPath("/state", new Date("2026-12-25T19:46:01Z"));
-  const b = backupPath("/state", new Date("2026-12-25T20:10:00Z"));
+  const a = backupPath("/state", "/home/u/.config/ghostty/config.ghostty", new Date("2026-12-25T19:46:01Z"));
+  const b = backupPath("/state", "/home/u/.config/ghostty/config.ghostty", new Date("2026-12-25T20:10:00Z"));
   expect(a).not.toContain(":");
-  expect(a.startsWith("/state/config.ghostty.")).toBe(true);
   expect([b, a].sort()).toEqual([a, b]);
+});
+
+test("backups of different configs never collide", () => {
+  const when = new Date("2026-12-25T19:46:01Z");
+  const real = backupPath("/state", "/home/u/.config/ghostty/config.ghostty", when);
+  const other = backupPath("/state", "/tmp/sandbox/config.ghostty", when);
+  expect(real).not.toBe(other);
+});
+
+test("listBackups only returns backups of the config it is asked about", async () => {
+  // Otherwise --revert could restore a backup taken from a completely different
+  // config file over the real one.
+  const dir = await mkdtemp(join(tmpdir(), "ghostfx-iso-"));
+  const mine = "/home/u/.config/ghostty/config.ghostty";
+  const theirs = "/tmp/sandbox/config.ghostty";
+  await writeFile(backupPath(dir, mine, new Date("2026-12-20T00:00:00Z")), "mine");
+  await writeFile(backupPath(dir, theirs, new Date("2026-12-21T00:00:00Z")), "theirs");
+
+  const found = await listBackups(dir, mine);
+  expect(found).toHaveLength(1);
+  expect(await Bun.file(found[0]!).text()).toBe("mine");
+});
+
+test("pruneBackups only counts backups of the config it is pruning", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "ghostfx-iso2-"));
+  const mine = "/home/u/.config/ghostty/config.ghostty";
+  const theirs = "/tmp/sandbox/config.ghostty";
+  for (const d of ["2026-12-20", "2026-12-21", "2026-12-22"]) {
+    await writeFile(backupPath(dir, mine, new Date(`${d}T00:00:00Z`)), "mine");
+  }
+  await writeFile(backupPath(dir, theirs, new Date("2026-12-19T00:00:00Z")), "theirs");
+
+  await pruneBackups(dir, mine, 1);
+
+  expect(await listBackups(dir, mine)).toHaveLength(1);
+  expect(await listBackups(dir, theirs)).toHaveLength(1);
 });
 
 test("pruneBackups keeps only the newest N", async () => {
   const dir = await mkdtemp(join(tmpdir(), "ghostfx-b-"));
   await mkdir(dir, { recursive: true });
-  const names = ["2026-12-20T00-00-00", "2026-12-21T00-00-00", "2026-12-22T00-00-00"];
-  for (const n of names) await writeFile(join(dir, `config.ghostty.${n}`), "x");
+  const cfg = "/home/u/.config/ghostty/config.ghostty";
+  for (const d of ["2026-12-20", "2026-12-21", "2026-12-22"]) {
+    await writeFile(backupPath(dir, cfg, new Date(`${d}T00:00:00Z`)), "x");
+  }
 
-  await pruneBackups(dir, 2);
+  await pruneBackups(dir, cfg, 2);
 
-  expect((await readdir(dir)).sort()).toEqual([
-    "config.ghostty.2026-12-21T00-00-00",
-    "config.ghostty.2026-12-22T00-00-00",
-  ]);
+  const kept = await listBackups(dir, cfg);
+  expect(kept).toHaveLength(2);
+  expect(await Bun.file(kept[0]!).text()).toBe("x");
 });
 
 test("pruneBackups ignores unrelated files in the state directory", async () => {
   const dir = await mkdtemp(join(tmpdir(), "ghostfx-b2-"));
+  const cfg = "/home/u/.config/ghostty/config.ghostty";
   await writeFile(join(dir, "presets.json"), "{}");
-  await writeFile(join(dir, "config.ghostty.2026-12-20T00-00-00"), "x");
+  await writeFile(backupPath(dir, cfg, new Date("2026-12-20T00:00:00Z")), "x");
 
-  await pruneBackups(dir, 0);
+  await pruneBackups(dir, cfg, 0);
 
   expect(await readdir(dir)).toEqual(["presets.json"]);
 });

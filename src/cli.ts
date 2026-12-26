@@ -1,0 +1,343 @@
+#!/usr/bin/env bun
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+import {
+  backupConfig,
+  listBackups,
+  pruneBackups,
+  readShaderPaths,
+  spliceShaderLines,
+  writeConfigAtomic,
+} from "./config";
+import { ghosttyVersion, launchThrowaway, reloadConfig, spawnReal } from "./ghostty";
+import { listShaders, missingShader, type Shader } from "./shaders";
+import { loadPresets, presetNames, savePreset } from "./presets";
+import { handleKey } from "./ui/app";
+import { render, type AppState } from "./ui/render";
+import { draw, enterAlt, exitAlt, onKey, onResize, size } from "./ui/term";
+
+const VERSION = "0.1.0";
+const KEEP_BACKUPS = 10;
+const APPLY_DEBOUNCE_MS = 200;
+
+const XDG_CONFIG = process.env["XDG_CONFIG_HOME"] ?? join(homedir(), ".config");
+const XDG_STATE = process.env["XDG_STATE_HOME"] ?? join(homedir(), ".local", "state");
+
+interface Options {
+  configPath: string;
+  shaderDir: string;
+  presetsPath: string;
+  stateDir: string;
+  live: boolean;
+  command: "tui" | "list" | "clear" | "revert" | "help" | "version";
+  preset: string | null;
+}
+
+const HELP = `ghostfx — compose Ghostty's stacked GLSL shaders
+
+  ghostfx                 open the stack editor
+  ghostfx --list          print the current stack and available shaders
+  ghostfx --preset NAME   apply a saved preset and exit
+  ghostfx --clear         remove every custom-shader line and exit
+  ghostfx --revert        restore the most recent config backup
+
+  --config PATH    config file   (default ~/.config/ghostty/config.ghostty)
+  --shaders DIR    shader dir    (default ~/.config/ghostty/shaders/ghostty)
+  --presets PATH   presets file  (default ~/.config/ghostfx/presets.json)
+  --state DIR      backup dir    (default ~/.local/state/ghostfx)
+  --no-live        start with live mode off
+  --help, --version
+
+Shaders are applied in order: the first line receives the raw terminal and each
+one after it receives the previous shader's output. The last line is therefore
+the outermost layer — which is why screen effects usually belong at the end,
+where they also cover the cursor trail drawn before them.
+`;
+
+function parseArgs(argv: string[]): Options | { error: string } {
+  const opts: Options = {
+    configPath: join(XDG_CONFIG, "ghostty", "config.ghostty"),
+    shaderDir: join(XDG_CONFIG, "ghostty", "shaders", "ghostty"),
+    presetsPath: join(XDG_CONFIG, "ghostfx", "presets.json"),
+    stateDir: join(XDG_STATE, "ghostfx"),
+    live: true,
+    command: "tui",
+    preset: null,
+  };
+
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!;
+    const next = () => {
+      const v = argv[++i];
+      if (v === undefined) throw new Error(`${arg} needs a value`);
+      return v;
+    };
+    try {
+      switch (arg) {
+        case "--config": opts.configPath = next(); break;
+        case "--shaders": opts.shaderDir = next(); break;
+        case "--presets": opts.presetsPath = next(); break;
+        case "--state": opts.stateDir = next(); break;
+        case "--no-live": opts.live = false; break;
+        case "--list": opts.command = "list"; break;
+        case "--clear": opts.command = "clear"; break;
+        case "--revert": opts.command = "revert"; break;
+        case "--help": case "-h": opts.command = "help"; break;
+        case "--version": case "-v": opts.command = "version"; break;
+        case "--preset": opts.preset = next(); break;
+        default: return { error: `unknown option ${arg}` };
+      }
+    } catch (err) {
+      return { error: (err as Error).message };
+    }
+  }
+
+  return opts;
+}
+
+// A function declaration, not a const arrow: TypeScript only propagates the
+// `never` return (and so only narrows after a call) for the declaration form.
+function die(message: string): never {
+  process.stderr.write(`ghostfx: ${message}\n`);
+  process.exit(1);
+}
+
+async function readConfig(configPath: string): Promise<string> {
+  const file = Bun.file(configPath);
+  if (!(await file.exists())) {
+    die(`no config file at ${configPath}\n  (Ghostty on this machine may use a different name — check that path)`);
+  }
+  return await file.text();
+}
+
+/**
+ * Every write goes through here: back up once per run, splice, write atomically,
+ * then ask the running Ghostty to reload. The backup is once per run rather than
+ * per write so live mode doesn't fill the state directory while you browse.
+ */
+function makeApplier(opts: Options) {
+  let backedUp = false;
+
+  return async function apply(stack: string[]): Promise<boolean> {
+    const original = await readConfig(opts.configPath);
+
+    if (!backedUp) {
+      backedUp = true;
+      await backupConfig(opts.configPath, opts.stateDir);
+      await pruneBackups(opts.stateDir, opts.configPath, KEEP_BACKUPS);
+    }
+
+    const next = spliceShaderLines(original, stack);
+    if (next !== original) await writeConfigAtomic(opts.configPath, next);
+    return await reloadConfig(spawnReal);
+  };
+}
+
+async function loadShaders(opts: Options, stack: string[]): Promise<Shader[]> {
+  const found = await listShaders(opts.shaderDir, join(opts.shaderDir, "..", ".."));
+  const known = new Set(found.map((s) => s.relPath));
+  // A path in the config with no file behind it still gets a row, so a broken
+  // stack always has a visible cause instead of silently rendering nothing.
+  const ghosts = stack
+    .filter((p) => !known.has(p))
+    .map((p) => missingShader(p, join(opts.shaderDir, "..", "..")));
+  return [...found, ...ghosts];
+}
+
+async function runList(opts: Options): Promise<void> {
+  const stack = readShaderPaths(await readConfig(opts.configPath));
+  const shaders = await loadShaders(opts, stack);
+
+  if (shaders.length === 0) {
+    process.stdout.write(
+      `no shaders found in ${opts.shaderDir}\n` +
+        `  try: github.com/sahaj-b/ghostty-cursor-shaders\n`,
+    );
+    return;
+  }
+
+  process.stdout.write(stack.length === 0 ? "stack: empty\n\n" : "stack:\n");
+  stack.forEach((p, i) => process.stdout.write(`  ${i + 1}. ${p}\n`));
+  if (stack.length > 0) process.stdout.write("\n");
+
+  process.stdout.write("available:\n");
+  for (const shader of shaders) {
+    const position = stack.indexOf(shader.relPath);
+    const mark = position === -1 ? " " : String(position + 1);
+    process.stdout.write(`  ${mark} ${shader.name.padEnd(28)} ${shader.klass}\n`);
+  }
+}
+
+async function runPreset(opts: Options, name: string): Promise<void> {
+  const presets = await loadPresets(opts.presetsPath);
+  const stack = presets.presets[name];
+  if (!stack) {
+    const known = presetNames(presets);
+    die(
+      `no preset named "${name}"` +
+        (known.length > 0 ? `\n  known presets: ${known.join(", ")}` : "\n  no presets saved yet"),
+    );
+  }
+  const reloaded = await makeApplier(opts)(stack);
+  process.stdout.write(
+    `applied "${name}" (${stack.length} shader${stack.length === 1 ? "" : "s"})` +
+      (reloaded ? "\n" : " — reload ghostty to see it (ctrl+shift+r)\n"),
+  );
+}
+
+async function runRevert(opts: Options): Promise<void> {
+  const backups = await listBackups(opts.stateDir, opts.configPath);
+  const newest = backups[0];
+  if (!newest) die(`no backups in ${opts.stateDir}`);
+  await writeConfigAtomic(opts.configPath, await Bun.file(newest).text());
+  const reloaded = await reloadConfig(spawnReal);
+  process.stdout.write(
+    `restored ${newest}` + (reloaded ? "\n" : " — reload ghostty to see it (ctrl+shift+r)\n"),
+  );
+}
+
+async function runTui(opts: Options): Promise<void> {
+  const apply = makeApplier(opts);
+  const stack = readShaderPaths(await readConfig(opts.configPath));
+  const { width, height } = size();
+
+  let state: AppState = {
+    shaders: await loadShaders(opts, stack),
+    stack,
+    cursor: 0,
+    scroll: 0,
+    live: opts.live,
+    mode: "list",
+    input: "",
+    message: null,
+    presets: presetNames(await loadPresets(opts.presetsPath)),
+    width,
+    height,
+    version: await ghosttyVersion(),
+  };
+
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let quit = false;
+
+  const paint = () => draw(render(state));
+
+  const setMessage = (message: string) => {
+    state = { ...state, message };
+    paint();
+  };
+
+  /** Coalesced, so holding a key doesn't queue a write and a reload per repeat. */
+  const scheduleApply = () => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = null;
+      const target = [...state.stack];
+      apply(target)
+        .then((reloaded) => {
+          if (!reloaded) setMessage("config written — reload ghostty with ctrl+shift+r");
+        })
+        .catch((err: Error) => setMessage(`could not write config: ${err.message}`));
+    }, APPLY_DEBOUNCE_MS);
+  };
+
+  const effects: Record<string, () => void | Promise<void>> = {
+    apply: scheduleApply,
+    throwaway: async () => {
+      const byPath = new Map(state.shaders.map((s) => [s.relPath, s.absPath]));
+      const paths = state.stack.map((p) => byPath.get(p)).filter((p): p is string => Boolean(p));
+      await launchThrowaway(spawnReal, paths, join(import.meta.dir, "demo.ts"));
+      setMessage("opened a preview window — your config was not touched");
+    },
+    rescan: async () => {
+      state = { ...state, shaders: await loadShaders(opts, state.stack) };
+      setMessage(`found ${state.shaders.length} shaders`);
+    },
+    quit: () => {
+      quit = true;
+    },
+  };
+
+  enterAlt();
+  const offResize = onResize(() => {
+    state = { ...state, ...size() };
+    paint();
+  });
+
+  paint();
+
+  const offKey = onKey((key) => {
+    void (async () => {
+      const { state: next, effect } = handleKey(state, key);
+      state = next;
+
+      if (effect) {
+        if (effect.kind === "savePreset") {
+          await savePreset(opts.presetsPath, effect.name, state.stack);
+          state = { ...state, presets: presetNames(await loadPresets(opts.presetsPath)) };
+          setMessage(`saved preset "${effect.name}"`);
+        } else if (effect.kind === "loadPreset") {
+          const presets = await loadPresets(opts.presetsPath);
+          const name = presetNames(presets)[effect.index];
+          const loaded = name ? presets.presets[name] : undefined;
+          if (name && loaded) {
+            state = { ...state, stack: loaded };
+            scheduleApply();
+            setMessage(`loaded "${name}"`);
+          }
+        } else {
+          await effects[effect.kind]?.();
+        }
+      }
+
+      if (!quit) paint();
+    })();
+  });
+
+  // Hold the process open until a quit effect fires, then flush any pending write.
+  await new Promise<void>((resolve) => {
+    const tick = setInterval(() => {
+      if (!quit) return;
+      clearInterval(tick);
+      resolve();
+    }, 40);
+  });
+
+  offKey();
+  offResize();
+  if (timer) {
+    clearTimeout(timer);
+    await apply(state.stack).catch(() => {});
+  }
+  exitAlt();
+}
+
+const parsed = parseArgs(process.argv.slice(2));
+if ("error" in parsed) die(parsed.error);
+
+const opts = parsed as Options;
+if (opts.preset !== null) {
+  await runPreset(opts, opts.preset);
+} else {
+  switch (opts.command) {
+    case "help":
+      process.stdout.write(HELP);
+      break;
+    case "version":
+      process.stdout.write(`ghostfx ${VERSION}\n`);
+      break;
+    case "list":
+      await runList(opts);
+      break;
+    case "clear":
+      await makeApplier(opts)([]);
+      process.stdout.write("cleared the shader stack\n");
+      break;
+    case "revert":
+      await runRevert(opts);
+      break;
+    case "tui":
+      await runTui(opts);
+      break;
+  }
+}
