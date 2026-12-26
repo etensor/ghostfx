@@ -1,0 +1,81 @@
+import { expect, test } from "bun:test";
+import { mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { loadPresets, presetNames, savePreset, deletePreset } from "../src/presets";
+
+const tmp = async (name = "presets.json") => join(await mkdtemp(join(tmpdir(), "ghostfx-p-")), name);
+
+test("a missing presets file loads as empty rather than throwing", async () => {
+  expect(await loadPresets("/nonexistent/dir/presets.json")).toEqual({ presets: {} });
+});
+
+test("a corrupt presets file loads as empty rather than throwing", async () => {
+  // A broken sidecar must never stop the tool from editing shaders.
+  const file = await tmp();
+  await writeFile(file, "{{{ not json");
+  expect(await loadPresets(file)).toEqual({ presets: {} });
+});
+
+test("a presets file of the wrong shape loads as empty", async () => {
+  const file = await tmp();
+  await writeFile(file, '["an array, not an object"]');
+  expect(await loadPresets(file)).toEqual({ presets: {} });
+});
+
+test("saving a preset round-trips and preserves stack order", async () => {
+  const file = await tmp();
+  await savePreset(file, "showoff", ["b.glsl", "a.glsl", "c.glsl"]);
+  expect((await loadPresets(file)).presets["showoff"]).toEqual(["b.glsl", "a.glsl", "c.glsl"]);
+});
+
+test("saving creates parent directories that do not exist yet", async () => {
+  const file = join(await mkdtemp(join(tmpdir(), "ghostfx-p-")), "nested", "deep", "presets.json");
+  await savePreset(file, "focus", ["a.glsl"]);
+  expect((await loadPresets(file)).presets["focus"]).toEqual(["a.glsl"]);
+});
+
+test("saving a second preset keeps the first", async () => {
+  const file = await tmp();
+  await savePreset(file, "focus", ["a.glsl"]);
+  await savePreset(file, "loud", ["b.glsl"]);
+  expect(presetNames(await loadPresets(file))).toEqual(["focus", "loud"]);
+});
+
+test("saving an existing name overwrites it", async () => {
+  const file = await tmp();
+  await savePreset(file, "focus", ["a.glsl"]);
+  await savePreset(file, "focus", ["b.glsl"]);
+  expect((await loadPresets(file)).presets["focus"]).toEqual(["b.glsl"]);
+});
+
+test("names are returned sorted so number keys are stable across runs", () => {
+  expect(presetNames({ presets: { zed: [], alpha: [], middle: [] } })).toEqual([
+    "alpha",
+    "middle",
+    "zed",
+  ]);
+});
+
+test("a preset listing the same shader twice is de-duplicated on load", async () => {
+  // Reachable by hand-editing the sidecar. Ghostty would otherwise run the
+  // shader as two separate full-screen passes.
+  const file = await tmp();
+  await writeFile(file, JSON.stringify({ presets: { dupe: ["a.glsl", "b.glsl", "a.glsl"] } }));
+  expect((await loadPresets(file)).presets["dupe"]).toEqual(["a.glsl", "b.glsl"]);
+});
+
+test("a preset whose entries are not strings is dropped", async () => {
+  const file = await tmp();
+  await writeFile(file, JSON.stringify({ presets: { good: ["a.glsl"], bad: [1, 2] } }));
+  expect(presetNames(await loadPresets(file))).toEqual(["good"]);
+});
+
+test("deleting a preset removes it and leaves the others", async () => {
+  const file = await tmp();
+  await savePreset(file, "focus", ["a.glsl"]);
+  await savePreset(file, "loud", ["b.glsl"]);
+  await deletePreset(file, "focus");
+  expect(presetNames(await loadPresets(file))).toEqual(["loud"]);
+});
