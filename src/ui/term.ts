@@ -88,8 +88,33 @@ export function decodeKey(data: string): string {
   }
 }
 
+/**
+ * stdin arrives in chunks, not keypresses: typing fast, pasting, or piping input
+ * all deliver several keys in one read. Splitting here means the reducer sees one
+ * key at a time no matter how they were delivered.
+ */
+export function splitKeys(data: string): string[] {
+  const keys: string[] = [];
+  let i = 0;
+  while (i < data.length) {
+    if (data[i] === "\x1b" && data[i + 1] === "[") {
+      // CSI: ESC [ parameters, terminated by a final byte in @-~.
+      let end = i + 2;
+      while (end < data.length && !/[@-~]/.test(data[end]!)) end++;
+      keys.push(decodeKey(data.slice(i, end + 1)));
+      i = end + 1;
+    } else {
+      keys.push(decodeKey(data[i]!));
+      i++;
+    }
+  }
+  return keys;
+}
+
 export function onKey(cb: (key: string) => void): () => void {
-  const handler = (chunk: Buffer | string) => cb(decodeKey(chunk.toString()));
+  const handler = (chunk: Buffer | string) => {
+    for (const key of splitKeys(chunk.toString())) cb(key);
+  };
   process.stdin.on("data", handler);
   return () => process.stdin.off("data", handler);
 }

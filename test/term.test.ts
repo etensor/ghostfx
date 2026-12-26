@@ -1,6 +1,28 @@
 import { expect, test } from "bun:test";
 
-import { decodeKey } from "../src/ui/term";
+import { decodeKey, splitKeys } from "../src/ui/term";
+
+test("a chunk holding several keypresses splits into one key each", () => {
+  // stdin delivers batched reads when keys are typed fast, pasted, or piped in.
+  // Treating a chunk as a single key silently drops every key but the chunk.
+  expect(splitKeys("jjq")).toEqual(["j", "j", "q"]);
+});
+
+test("escape sequences inside a chunk stay intact", () => {
+  expect(splitKeys("\x1b[Aj\x1b[B")).toEqual(["up", "j", "down"]);
+});
+
+test("a chunk mixing text and named keys decodes each part", () => {
+  expect(splitKeys("ab q\r")).toEqual(["a", "b", "space", "q", "enter"]);
+});
+
+test("a lone escape at the end of a chunk is still an escape", () => {
+  expect(splitKeys("j\x1b")).toEqual(["j", "escape"]);
+});
+
+test("an empty chunk yields no keys", () => {
+  expect(splitKeys("")).toEqual([]);
+});
 
 test("arrow key escape sequences decode to names", () => {
   expect(decodeKey("\x1b[A")).toBe("up");

@@ -266,43 +266,46 @@ async function runTui(opts: Options): Promise<void> {
 
   paint();
 
-  const offKey = onKey((key) => {
-    void (async () => {
-      const { state: next, effect } = handleKey(state, key);
-      state = next;
+  let done: () => void;
+  const finished = new Promise<void>((resolve) => {
+    done = resolve;
+  });
 
-      if (effect) {
-        if (effect.kind === "savePreset") {
-          await savePreset(opts.presetsPath, effect.name, state.stack);
-          state = { ...state, presets: presetNames(await loadPresets(opts.presetsPath)) };
-          setMessage(`saved preset "${effect.name}"`);
-        } else if (effect.kind === "loadPreset") {
-          const presets = await loadPresets(opts.presetsPath);
-          const name = presetNames(presets)[effect.index];
-          const loaded = name ? presets.presets[name] : undefined;
-          if (name && loaded) {
-            state = { ...state, stack: loaded };
-            scheduleApply();
-            setMessage(`loaded "${name}"`);
-          }
-        } else {
-          await effects[effect.kind]?.();
+  async function processKey(key: string): Promise<void> {
+    const { state: next, effect } = handleKey(state, key);
+    state = next;
+
+    if (effect) {
+      if (effect.kind === "savePreset") {
+        await savePreset(opts.presetsPath, effect.name, state.stack);
+        state = { ...state, presets: presetNames(await loadPresets(opts.presetsPath)) };
+        setMessage(`saved preset "${effect.name}"`);
+      } else if (effect.kind === "loadPreset") {
+        const presets = await loadPresets(opts.presetsPath);
+        const name = presetNames(presets)[effect.index];
+        const loaded = name ? presets.presets[name] : undefined;
+        if (name && loaded) {
+          state = { ...state, stack: loaded };
+          scheduleApply();
+          setMessage(`loaded "${name}"`);
         }
+      } else {
+        await effects[effect.kind]?.();
       }
+    }
 
-      if (!quit) paint();
-    })();
+    if (quit) done();
+    else paint();
+  }
+
+  // Serialised. A batched read delivers several keys at once, and letting their
+  // handlers interleave would let one overwrite state the next already read.
+  let pending: Promise<void> = Promise.resolve();
+  const offKey = onKey((key) => {
+    pending = pending.then(() => processKey(key)).catch((err: Error) => setMessage(err.message));
   });
 
-  // Hold the process open until a quit effect fires, then flush any pending write.
-  await new Promise<void>((resolve) => {
-    const tick = setInterval(() => {
-      if (!quit) return;
-      clearInterval(tick);
-      resolve();
-    }, 40);
-  });
-
+  await finished;
   offKey();
   offResize();
   if (timer) {
