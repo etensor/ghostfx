@@ -1,11 +1,16 @@
 # ghostfx
 
-A terminal UI for stacking [Ghostty](https://ghostty.org)'s GLSL shaders.
+**Mix shaders for your [Ghostty](https://ghostty.org) terminal like you'd build a playlist.**
 
-Ghostty applies `custom-shader` lines cumulatively, so a look is a *stack*, not a
-choice. Editing that stack by hand means remembering which of twenty `.glsl` files
-does what, getting the order right, and reloading. ghostfx makes it a thing you
-change on demand.
+![Four of the bundled shaders behind real code: a Julia set, a hydrogen atom, a Sierpinski zoom and the three-body problem](docs/backdrops.jpg)
+
+Ghostty can run several shaders at once, each one drawing on top of the last. It looks
+fantastic and it's a pain to set up: you edit a config file by hand, guess which of twenty
+`.glsl` files does what, get the order wrong, reload, repeat. So you pick one look and
+never touch it again.
+
+ghostfx turns that into a list. Tick what you want, in the order you want it, and watch
+your terminal change while you do it.
 
 ```
  ghostfx · ghostty 1.4.0                                              LIVE
@@ -29,34 +34,53 @@ change on demand.
   space toggle · J/K order · w window · s save · p presets · ? help · q quit
 ```
 
-The tick mark is the position number, so the order you tick things in *is* the
-order they are applied, and you can see it while you build it. The block above
-the status line is the literal text destined for your config.
+- **The order you tick is the order they run.** The numbers show it as you go.
+- **Live mode** applies every change right away. Or press `w` to try a mix in a throwaway
+  window first.
+- **Presets** for the moods you come back to: `ghostfx --preset focus`.
+- **It respects your config.** Only the shader lines change; comments, spacing and
+  everything else stay exactly as you left them, with backups in case.
+- **It spots broken shaders** before one bad download takes all the others down.
 
-## Install
+## Try it
 
-Needs [Bun](https://bun.sh). No other dependencies — not a transitive one.
+You need Ghostty and [Bun](https://bun.sh). There are no other dependencies and no build step.
 
 ```bash
 git clone https://github.com/etensor/ghostfx
 cd ghostfx && ./install.sh
+ghostfx
 ```
 
-That symlinks `src/cli.ts` into `~/.local/bin/ghostfx`, and the bundled backdrops
-into `~/.config/ghostty/shaders/ghostty/`. A shader already there under the same name
-is left alone. There is no build step.
+Press `space` to pick shaders, `L` for live mode and `?` for help. If you regret everything,
+`ghostfx --revert` brings back your previous config.
 
-## Order matters, and this is the rule
+Reloading on its own works on Linux. On macOS the config is written the same way, but you
+reload it yourself with `cmd+shift+,`.
 
-The first `custom-shader` line receives the raw terminal image. Each line after it
-receives the **previous shader's output**. So the last line is the outermost layer.
+## The four backdrops
 
-In practice: put cursor effects first and screen effects last, and the screen
-effect also covers the cursor trail drawn before it. Put `crt` first instead and
-your trail stays crisp and un-scanlined. Both are legitimate — ghostfx hints at the
-usual order and never enforces it.
+These come with it. They react to your typing and stay out of the way of your text.
 
-## Keys
+| Shader | What is going on | What typing does |
+|---|---|---|
+| `mandelbrot` | the Julia set of a point riding the edge of the Mandelbrot set, with a map in the corner | moves the point, so the fractal reshapes as you cross a line |
+| `orbitals` | a hydrogen atom moving through 2p 3d 4f 5d 4p 3s, sloshing between states | emits a photon in a Balmer-line colour; the cloud flares as it passes |
+| `sierpinski` | an endless zoom, drawn by testing `u AND v == 0` bit by bit | sends a shock out from the cursor |
+| `threebody` | the figure-eight solution to the three-body problem, with its gravitational field | the cursor is a fourth mass, heavier for a moment on each key |
+
+They take their colours from your theme, draw only on empty background, and dim around text.
+Each has its knobs at the top of the file, `STRENGTH` first. At 1080p on an Intel HD 530 they
+cost 5 to 11 ms a frame, so run one at a time on integrated graphics.
+
+ghostfx picks up any `.glsl` file in `~/.config/ghostty/shaders/ghostty/`. Two good places to find more:
+[sahaj-b/ghostty-cursor-shaders](https://github.com/sahaj-b/ghostty-cursor-shaders) for cursor effects and
+[m-ahdal/ghostty-shaders](https://github.com/m-ahdal/ghostty-shaders) for screen effects.
+
+## The details
+
+<details>
+<summary><b>Every key</b></summary>
 
 | Key | Action |
 |---|---|
@@ -74,7 +98,10 @@ usual order and never enforces it.
 | `?` | help |
 | `q` / `esc` | quit |
 
-## Presets
+</details>
+
+<details>
+<summary><b>Managing presets</b></summary>
 
 `p` opens the manager. It shows what each preset contains and flags any shader that
 has since gone missing.
@@ -94,7 +121,10 @@ the loaded preset is bold, with a `*` once the stack has drifted from it.
 They live in `~/.config/ghostfx/presets.json`. If a hand edit leaves that file
 unparseable, ghostfx refuses to write to it rather than replace what is in there.
 
-## Non-interactive
+</details>
+
+<details>
+<summary><b>From scripts and aliases</b></summary>
 
 ```bash
 ghostfx --list             # print the stack, every available shader and preset
@@ -109,7 +139,23 @@ ghostfx --revert           # restore the most recent backup
 `--preset` is the scriptable one: bind it to a shell alias and switch looks without
 opening anything.
 
-## Throwaway windows
+</details>
+
+<details>
+<summary><b>Why order matters</b></summary>
+
+The first `custom-shader` line receives the raw terminal image. Each line after it
+receives the **previous shader's output**. So the last line is the outermost layer.
+
+In practice: put cursor effects first and screen effects last, and the screen
+effect also covers the cursor trail drawn before it. Put `crt` first instead and
+your trail stays crisp and un-scanlined. Both are legitimate — ghostfx hints at the
+usual order and never enforces it.
+
+</details>
+
+<details>
+<summary><b>How throwaway windows work</b></summary>
 
 `w` opens a *separate* Ghostty process running only the shaders you have ticked,
 with your config untouched:
@@ -128,13 +174,19 @@ Caveats: it is a separate process, so it gets its own taskbar entry and its own
 tabs, and it costs a second Ghostty's memory. Everything other than the shaders
 comes from your normal config.
 
-## Per-tab shaders
+</details>
+
+<details>
+<summary><b>Can I have a different shader per tab?</b></summary>
 
 Not possible. `custom-shader` is process-wide and Ghostty has no per-surface
 configuration, so every tab and split in one instance shares a pipeline. Per-window
 works only by running a second instance, which is what `w` does.
 
-## Your config is edited surgically
+</details>
+
+<details>
+<summary><b>What happens to my config file</b></summary>
 
 `ghostfx` rewrites nothing but the `custom-shader` lines. Comments, blank lines,
 section headers, line-ending style, and whether the file ends with a newline all
@@ -150,7 +202,10 @@ newest.
 Two things are deliberately left alone: `custom-shader-animation`, which is a
 different key, and any `# custom-shader = …` line you have commented out on purpose.
 
-## About "broken"
+</details>
+
+<details>
+<summary><b>What "broken" means</b></summary>
 
 A shader is flagged `broken` if it is implausibly small, has no `mainImage(` entry
 point, or looks like HTML or an HTTP error body. That catches the failure mode that
@@ -166,36 +221,17 @@ ShaderToy dialect (no `#version`, implicit uniforms) makes `glslangValidator`
 false-positive on perfectly good shaders. A shader ghostfx calls fine can still fail
 to compile.
 
-## Shaders
+</details>
 
-ghostfx reads whatever `.glsl` files are in `~/.config/ghostty/shaders/ghostty/`, so it
-picks up anything you add. Four come with it.
+## How it was made
 
-![mandelbrot, orbitals, sierpinski and threebody running in Ghostty](docs/backdrops.jpg)
+I wanted this tool, so I gave the same idea to two coding agents to see what each would do
+with it. ghostfx is the one I made with help from Claude: I decided what it should do and
+what it must never touch, and it helped me build it. The other one, made with Codex, is
+[Afterglow](https://github.com/etensor/afterglow). They ended up with quite different
+personalities, so I kept both.
 
-| Shader | What is going on | What typing does |
-|---|---|---|
-| `mandelbrot` | the Julia set of a point riding the edge of the Mandelbrot set, with a map in the corner | moves the point, so the fractal reshapes as you cross a line |
-| `orbitals` | a hydrogen atom moving through 2p 3d 4f 5d 4p 3s, sloshing between states | emits a photon in a Balmer-line colour; the cloud flares as it passes |
-| `sierpinski` | an endless zoom, drawn by testing `u AND v == 0` bit by bit | sends a shock out from the cursor |
-| `threebody` | the figure-eight solution to the three-body problem, with its gravitational field | the cursor is a fourth mass, heavier for a moment on each key |
+It has 184 tests (`bun test`), many of them there to protect your config file. If something
+breaks or you have an idea, [open an issue](https://github.com/etensor/ghostfx/issues).
 
-They take their colours from your theme, draw only on empty background, and dim
-around text. Each has its knobs at the top of the file, `STRENGTH` first. Put them
-after cursor effects. At 1080p on an Intel HD 530 they cost 5 to 11 ms a frame, so run
-one at a time on integrated graphics.
-
-More to add:
-
-- [sahaj-b/ghostty-cursor-shaders](https://github.com/sahaj-b/ghostty-cursor-shaders) — cursor effects
-- [m-ahdal/ghostty-shaders](https://github.com/m-ahdal/ghostty-shaders) — screen effects
-
-## Platforms
-
-Linux, where the reload goes over D-Bus and needs no window focus. Elsewhere the
-config is still written correctly and ghostfx tells you to reload by hand
-(`ctrl+shift+r`, or `cmd+shift+,` on macOS).
-
-## License
-
-MIT
+MIT licensed.
