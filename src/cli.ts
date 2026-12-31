@@ -23,6 +23,7 @@ import {
   type Shader,
 } from "./shaders";
 import { allPresets, deletePreset, renamePreset, samePaths, savePreset } from "./presets";
+import { installSkill } from "./skill";
 import { handleKey } from "./ui/app";
 import { render, type AppState } from "./ui/render";
 import { draw, enterAlt, exitAlt, onKey, onResize, size } from "./ui/term";
@@ -53,6 +54,7 @@ interface Options {
     | "version"
     | "preset"
     | "set"
+    | "installSkill"
     | "savePreset"
     | "deletePreset"
     | "renamePreset";
@@ -72,6 +74,7 @@ const HELP = `ghostfx — compose Ghostty's stacked GLSL shaders
   ghostfx --save-preset NAME         save the current stack, replacing NAME
   ghostfx --rename-preset OLD NEW    rename a preset
   ghostfx --delete-preset NAME       delete a preset
+  ghostfx --install-skill            teach Claude Code to use ghostfx
   ghostfx --clear         remove every custom-shader line and exit
   ghostfx --revert        restore the most recent config backup
 
@@ -131,6 +134,7 @@ function parseArgs(argv: string[]): Options | { error: string } {
           while (argv[i + 1] !== undefined && !argv[i + 1]!.startsWith("--")) opts.names.push(next());
           if (opts.names.length === 0) throw new Error("--set needs shader names (--clear empties the stack)");
           break;
+        case "--install-skill": opts.command = "installSkill"; break;
         case "--clear": opts.command = "clear"; break;
         case "--revert": opts.command = "revert"; break;
         case "--help": case "-h": opts.command = "help"; break;
@@ -535,6 +539,15 @@ try {
       await renamePreset(opts.presetsPath, name, newName.trim());
       process.stdout.write(`renamed "${name}" to "${newName.trim()}"\n`);
       break;
+    case "installSkill": {
+      const claude = process.env["CLAUDE_CONFIG_DIR"] || join(homedir(), ".claude");
+      const { path, fresh } = await installSkill(join(import.meta.dir, "..", "skills", "ghostfx"), claude);
+      process.stdout.write(
+        (fresh ? `linked ${path}\n` : `already linked at ${path}\n`) +
+          'in a new Claude Code session, try: "pimp my terminal"\n',
+      );
+      break;
+    }
     case "help":
       process.stdout.write(HELP);
       break;

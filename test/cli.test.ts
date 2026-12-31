@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readlink, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -11,6 +11,7 @@ const ENV = {
   HOME,
   XDG_CONFIG_HOME: join(HOME, ".config"),
   XDG_STATE_HOME: join(HOME, ".local", "state"),
+  CLAUDE_CONFIG_DIR: undefined,
   // No session bus: a test run must not reload the terminal it is running in.
   DBUS_SESSION_BUS_ADDRESS: "unix:path=/nonexistent",
 };
@@ -425,3 +426,36 @@ test("Afterglow's looks can be applied but not changed, and yours win", async ()
   expect(await Bun.file(join(root, "config", "afterglow", "vibes", "night.json")).json()).toHaveLength(1);
 });
 
+test("--install-skill links the skill once and never replaces something else", async () => {
+  const { root, ghostfx } = await home();
+  const at = join(root, ".claude", "skills", "ghostfx");
+  expect((await ghostfx("--install-skill")).stdout).toContain(`linked ${at}`);
+  expect(await readlink(at)).toBe(join(import.meta.dir, "..", "skills", "ghostfx"));
+  expect((await ghostfx("--install-skill")).stdout).toContain("already linked");
+
+  await rm(at);
+  await symlink(join(root, "gone"), at);
+  expect((await ghostfx("--install-skill")).code).toBe(0);
+
+  await rm(at);
+  await Bun.write(join(at, "SKILL.md"), "mine");
+  const r = await ghostfx("--install-skill");
+  expect(r.code).toBe(1);
+  expect(r.stderr).toContain("already exists");
+  expect(await Bun.file(join(at, "SKILL.md")).text()).toBe("mine");
+});
+
+test("--install-skill honours CLAUDE_CONFIG_DIR", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "ghostfx-claude-"));
+  await run(["--install-skill"], { CLAUDE_CONFIG_DIR: dir });
+  const skill = await Bun.file(join(dir, "skills", "ghostfx", "SKILL.md")).text();
+  expect(skill).toMatch(/^---\nname: ghostfx\ndescription: .*pimp my terminal/);
+});
+
+test("every command the skill teaches is one ghostfx has", async () => {
+  const skill = await Bun.file(join(import.meta.dir, "..", "skills", "ghostfx", "SKILL.md")).text();
+  const { stdout } = await run(["--help"]);
+  const flags = [...skill.matchAll(/ghostfx (--[a-z-]+)/g)].map((m) => m[1]!);
+  expect(flags.length).toBeGreaterThan(4);
+  for (const flag of flags) expect(stdout).toContain(flag);
+});
