@@ -432,3 +432,15 @@ test("a preset in a colour is not missing when its shader is there", () => {
   expect(handleKey(withGlow({ presets }), "1").state.message).toBe('loaded "x"');
 });
 
+test("Afterglow's looks can be loaded and copied but not changed", () => {
+  const presets = [{ name: "daily", paths: [rel(0)], from: "afterglow" as const }];
+  for (const key of ["u", "r", "d", "x", "delete"]) {
+    const s = handleKey(inPresets({ presets }), key);
+    expect(s.effect).toBeNull();
+    expect(s.state.mode).toBe("presets");
+    expect(s.state.message).toMatch(/Afterglow/);
+  }
+  expect(handleKey(inPresets({ presets }), "enter").state.stack).toEqual([rel(0)]);
+  const copy = press(inPresets({ presets }), "e", "s", "enter");
+  expect(copy.effect).toEqual({ kind: "savePreset", name: "daily" });
+});

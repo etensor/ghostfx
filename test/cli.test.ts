@@ -367,3 +367,24 @@ test("--list shows a coloured shader as one row", async () => {
   expect(stdout.match(/glow/g)).toHaveLength(2);
 });
 
+test("Afterglow's looks can be applied but not changed, and yours win", async () => {
+  const { root, vibe, config, ghostfx } = await home();
+  await vibe("night", ["shaders/ghostty/glow@blue.glsl"]);
+  await vibe("same", ["shaders/ghostty/crt.glsl"]);
+  await ghostfx("--set", "cursor_rain");
+  await ghostfx("--save-preset", "same");
+
+  expect((await ghostfx("--preset", "night")).code).toBe(0);
+  expect(await config()).toContain("glow@blue.glsl");
+  expect((await ghostfx("--preset", "same")).code).toBe(0);
+  expect(await config()).toContain("cursor_rain.glsl");
+  expect((await ghostfx("--list")).stdout).toMatch(/presets:\n  same \(1\)\n  night \(1\) from Afterglow\n$/);
+
+  for (const args of [["--delete-preset", "night"], ["--rename-preset", "night", "x"]]) {
+    const r = await ghostfx(...args);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toMatch(/Afterglow/);
+  }
+  expect(await Bun.file(join(root, "config", "afterglow", "vibes", "night.json")).json()).toHaveLength(1);
+});
+

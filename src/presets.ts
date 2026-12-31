@@ -1,11 +1,13 @@
-import { mkdir } from "node:fs/promises";
-import { dirname } from "node:path";
+import { mkdir, readdir } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 
 import { writeConfigAtomic } from "./config";
 
 export interface Preset {
   name: string;
   paths: string[];
+  /** Set for looks saved in Afterglow. They can be used from here, never changed. */
+  from?: "afterglow";
 }
 
 export interface PresetFile {
@@ -50,6 +52,30 @@ export function presetNames(pf: PresetFile): string[] {
 
 export function listPresets(pf: PresetFile): Preset[] {
   return presetNames(pf).map((name) => ({ name, paths: pf.presets[name]! }));
+}
+
+/** Afterglow saves each look as a JSON array of paths, under names of this shape. */
+const VIBE_FILE = /^[a-z0-9][a-z0-9_-]{0,31}\.json$/;
+
+/** Read only, and as forgiving as `loadPresets`: a file that makes no sense is skipped. */
+export async function loadVibes(dir: string): Promise<Preset[]> {
+  const files = (await readdir(dir).catch(() => [])).filter((f) => VIBE_FILE.test(f)).sort();
+  const vibes: Preset[] = [];
+  for (const file of files) {
+    const paths: unknown = await Bun.file(join(dir, file)).json().catch(() => null);
+    // A line break inside a path would write a line of its own into the config.
+    const usable = (p: unknown) => typeof p === "string" && p !== "" && !/[\x00-\x1f]/.test(p);
+    if (!Array.isArray(paths) || !paths.every(usable)) continue;
+    vibes.push({ name: basename(file, ".json"), paths: [...new Set(paths as string[])], from: "afterglow" });
+  }
+  return vibes;
+}
+
+/** Your own presets first, so their number keys do not move when Afterglow saves one. */
+export async function allPresets(file: string, vibesDir: string): Promise<Preset[]> {
+  const own = listPresets(await loadPresets(file));
+  const taken = new Set(own.map((p) => p.name));
+  return [...own, ...(await loadVibes(vibesDir)).filter((v) => !taken.has(v.name))];
 }
 
 export const samePaths = (a: string[], b: string[]): boolean =>

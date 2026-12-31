@@ -21,14 +21,7 @@ import {
   stackIndex,
   type Shader,
 } from "./shaders";
-import {
-  deletePreset,
-  listPresets,
-  loadPresets,
-  renamePreset,
-  samePaths,
-  savePreset,
-} from "./presets";
+import { allPresets, deletePreset, renamePreset, samePaths, savePreset } from "./presets";
 import { handleKey } from "./ui/app";
 import { render, type AppState } from "./ui/render";
 import { draw, enterAlt, exitAlt, onKey, onResize, size } from "./ui/term";
@@ -44,6 +37,8 @@ interface Options {
   configPath: string;
   shaderDir: string;
   presetsPath: string;
+  /** Afterglow's saved looks. Only ever read. */
+  vibesDir: string;
   stateDir: string;
   live: boolean;
   command:
@@ -99,6 +94,7 @@ function parseArgs(argv: string[]): Options | { error: string } {
     configPath: join(XDG_CONFIG, "ghostty", "config.ghostty"),
     shaderDir: join(XDG_CONFIG, "ghostty", "shaders", "ghostty"),
     presetsPath: join(XDG_CONFIG, "ghostfx", "presets.json"),
+    vibesDir: join(XDG_CONFIG, "afterglow", "vibes"),
     stateDir: join(XDG_STATE, "ghostfx"),
     live: true,
     command: "tui",
@@ -264,15 +260,15 @@ async function runList(opts: Options): Promise<void> {
     );
   }
 
-  const presets = listPresets(await loadPresets(opts.presetsPath));
+  const presets = await allPresets(opts.presetsPath, opts.vibesDir);
   if (presets.length > 0) process.stdout.write("\npresets:\n");
-  for (const { name, paths } of presets) {
-    process.stdout.write(`  ${name} (${paths.length})\n`);
+  for (const { name, paths, from } of presets) {
+    process.stdout.write(`  ${name} (${paths.length})${from ? " from Afterglow" : ""}\n`);
   }
 }
 
 async function runPreset(opts: Options, name: string): Promise<void> {
-  const presets = listPresets(await loadPresets(opts.presetsPath));
+  const presets = await allPresets(opts.presetsPath, opts.vibesDir);
   const stack = presets.find((p) => p.name === name)?.paths;
   if (!stack) {
     const known = presets.map((p) => p.name);
@@ -297,6 +293,12 @@ async function runSet(opts: Options): Promise<void> {
   process.stdout.write(reloaded ? "reloaded ghostty\n" : "reload ghostty to see it (ctrl+shift+r)\n");
 }
 
+/** Deleting or renaming one of Afterglow's looks is Afterglow's business. */
+async function refuseVibe(opts: Options, name: string): Promise<void> {
+  const preset = (await allPresets(opts.presetsPath, opts.vibesDir)).find((p) => p.name === name);
+  if (preset?.from) die(`"${name}" is saved in Afterglow, change it there\n  ${join(opts.vibesDir, `${name}.json`)}`);
+}
+
 async function runRevert(opts: Options): Promise<void> {
   const backups = await listBackups(opts.stateDir, opts.configPath);
   const newest = backups[0];
@@ -311,7 +313,7 @@ async function runRevert(opts: Options): Promise<void> {
 async function runTui(opts: Options): Promise<void> {
   const apply = makeApplier(opts);
   const stack = readShaderPaths(await readConfig(opts.configPath));
-  const presets = listPresets(await loadPresets(opts.presetsPath));
+  const presets = await allPresets(opts.presetsPath, opts.vibesDir);
   // Brings coloured shaders up to date. One that cannot be made shows up as missing.
   await makeVariants(stack, dirname(opts.configPath), opts.shaderDir).catch(() => {});
   const { width, height } = size();
@@ -393,7 +395,7 @@ async function runTui(opts: Options): Promise<void> {
 
   /** Disk first, then the screen, so a failed write never looks like a success. */
   async function presetsChanged(focus: string | null, active: string | null, message: string) {
-    const presets = listPresets(await loadPresets(opts.presetsPath));
+    const presets = await allPresets(opts.presetsPath, opts.vibesDir);
     const at = presets.findIndex((p) => p.name === focus);
     const presetCursor =
       at !== -1 ? at : Math.max(0, Math.min(state.presetCursor, presets.length - 1));
@@ -407,7 +409,7 @@ async function runTui(opts: Options): Promise<void> {
     if (effect) {
       switch (effect.kind) {
         case "savePreset":
-          // A preset should only name files that are there.
+          // Afterglow reads these presets too, and it needs the files to be there.
           await makeVariants(state.stack, dirname(opts.configPath), opts.shaderDir);
           await savePreset(opts.presetsPath, effect.name, state.stack);
           await presetsChanged(effect.name, effect.name, `saved preset "${effect.name}"`);
@@ -477,11 +479,13 @@ try {
       break;
     }
     case "deletePreset":
+      await refuseVibe(opts, name);
       await deletePreset(opts.presetsPath, name);
       process.stdout.write(`deleted "${name}"\n`);
       break;
     case "renamePreset":
       if (!newName.trim()) die("a preset needs a name");
+      await refuseVibe(opts, name);
       await renamePreset(opts.presetsPath, name, newName.trim());
       process.stdout.write(`renamed "${name}" to "${newName.trim()}"\n`);
       break;

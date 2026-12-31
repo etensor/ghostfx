@@ -240,7 +240,8 @@ function presetRows(s: AppState): string[] {
     const count = dim(fit(passCount(preset.paths.length), 9));
     const state =
       preset.name !== s.active ? "" : paint("ok", isModified(s) ? "loaded, modified" : "loaded");
-    return ` ${sel} ${key} ${label} ${count} ${state}`;
+    const from = preset.from ? dim("from Afterglow ") : "";
+    return ` ${sel} ${key} ${label} ${count} ${from}${state}`;
   });
 }
 

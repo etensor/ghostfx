@@ -128,7 +128,8 @@ function submitSave(s: AppState): Step {
   const name = s.input.trim() || activePreset(s)?.name;
   if (!name) return step(s);
   const effect: Effect = { kind: "savePreset", name };
-  if (name !== s.active && s.presets.some((p) => p.name === name)) {
+  // Taking the name of one of Afterglow's replaces nothing: that one stays in Afterglow.
+  if (name !== s.active && s.presets.some((p) => p.name === name && !p.from)) {
     return ask(s, `replace "${name}" with the current stack?`, effect);
   }
   return step({ ...s, mode: s.home, input: "" }, effect);
@@ -148,6 +149,9 @@ function submitRename(s: AppState): Step {
 
 function inPresets(s: AppState, key: string): Step {
   const selected = s.presets[s.presetCursor];
+  if (selected?.from && ["u", "r", "d", "x", "delete"].includes(key)) {
+    return step({ ...s, message: `"${selected.name}" is saved in Afterglow, change it there` });
+  }
   const moveTo = (index: number) =>
     step({ ...s, presetCursor: Math.min(Math.max(0, index), Math.max(0, s.presets.length - 1)) });
 
@@ -167,7 +171,9 @@ function inPresets(s: AppState, key: string): Step {
     case "e": {
       if (!selected) return step(s);
       const { state, effect } = loadPreset(s, s.presetCursor);
-      const message = `editing "${selected.name}" — change the stack, then s and enter to save it back`;
+      const message = selected.from
+        ? `editing "${selected.name}" from Afterglow — s and enter saves a copy here`
+        : `editing "${selected.name}" — change the stack, then s and enter to save it back`;
       return step({ ...state, mode: "list", home: "list", message }, effect);
     }
 

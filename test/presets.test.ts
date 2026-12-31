@@ -4,8 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
+  allPresets,
   deletePreset,
   loadPresets,
+  loadVibes,
   presetNames,
   renamePreset,
   savePreset,
@@ -121,3 +123,27 @@ test("deleting a name that is not there says so", async () => {
   expect(deletePreset(await tmp(), "ghost")).rejects.toThrow(/no preset named "ghost"/);
 });
 
+test("Afterglow's looks are listed after your own, and a name you both use is yours", async () => {
+  const file = await tmp();
+  const vibes = await mkdtemp(join(tmpdir(), "ghostfx-v-"));
+  await savePreset(file, "zed", ["z.glsl"]);
+  await savePreset(file, "both", ["mine.glsl"]);
+  await writeFile(join(vibes, "both.json"), '["theirs.glsl"]');
+  await writeFile(join(vibes, "daily.json"), '["a.glsl", "b.glsl"]');
+  expect(await allPresets(file, vibes)).toEqual([
+    { name: "both", paths: ["mine.glsl"] },
+    { name: "zed", paths: ["z.glsl"] },
+    { name: "daily", paths: ["a.glsl", "b.glsl"], from: "afterglow" },
+  ]);
+});
+
+test("vibes that make no sense are skipped, and so is a missing folder", async () => {
+  const vibes = await mkdtemp(join(tmpdir(), "ghostfx-v-"));
+  await writeFile(join(vibes, "corrupt.json"), "[");
+  await writeFile(join(vibes, "shape.json"), '{"a": 1}');
+  await writeFile(join(vibes, "Not A Vibe.json"), '["a.glsl"]');
+  // Would add a line of its own to the config.
+  await writeFile(join(vibes, "sneaky.json"), JSON.stringify(["a.glsl\ncommand = sh"]));
+  expect(await loadVibes(vibes)).toEqual([]);
+  expect(await loadVibes("/nonexistent/vibes")).toEqual([]);
+});

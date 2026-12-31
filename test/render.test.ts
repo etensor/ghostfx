@@ -283,3 +283,9 @@ test("the colour key is offered only on a shader that takes one, and fits", () =
   expect(frame({ mode: "help" })).toMatch(/next colour/);
 });
 
+test("the manager says which presets come from Afterglow", () => {
+  const presets = [PRESETS[0]!, { name: "daily", paths: [], from: "afterglow" as const }];
+  const out = frame({ mode: "presets", home: "presets", presets });
+  expect(out).toMatch(/daily.*from Afterglow/);
+  expect(out).not.toMatch(/calm.*from Afterglow/);
+});
