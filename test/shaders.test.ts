@@ -17,6 +17,10 @@ test("shaders without cursor uniforms are screen effects", () => {
   expect(classifySource(body(), 400)).toBe("screen");
 });
 
+test("a comment settles it for a backdrop that merely reacts to the cursor", () => {
+  expect(classifySource(`// ghostfx: screen\n${body("iCurrentCursor;")}`, 400)).toBe("screen");
+});
+
 test("an HTTP error body saved as .glsl is broken, not a screen effect", () => {
   expect(classifySource("404: Not Found\n", 14)).toBe("broken");
 });

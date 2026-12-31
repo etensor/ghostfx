@@ -2,7 +2,7 @@
 
 **Mix shaders for your [Ghostty](https://ghostty.org) terminal like you'd build a playlist.**
 
-![Four of the bundled shaders behind real code: a Julia set, a hydrogen atom, a Sierpinski zoom and the three-body problem](docs/backdrops.jpg)
+![Four shaders behind real code: a Julia set, a hydrogen atom, a Sierpinski zoom and the three-body problem](docs/backdrops.jpg)
 
 Ghostty can run several shaders at once, each one drawing on top of the last. It looks
 fantastic and it's a pain to set up: you edit a config file by hand, guess which of twenty
@@ -58,40 +58,19 @@ Press `space` to pick shaders, `L` for live mode and `?` for help. If you regret
 Reloading on its own works on Linux. On macOS the config is written the same way, but you
 reload it yourself with `cmd+shift+,`.
 
-## The four backdrops
+## Add shaders
 
-These come with it. They react to your typing and stay out of the way of your text.
+ghostfx installs [gtty-shaders](https://github.com/etensor/gtty-shaders), my own collection, which
+keeps growing. That is where the ones in the picture live. Other collections are one command away:
 
-| Shader | What is going on | What typing does |
-|---|---|---|
-| `mandelbrot` | the Julia set of a point riding the edge of the Mandelbrot set, with a map in the corner | moves the point, so the fractal reshapes as you cross a line |
-| `orbitals` | a hydrogen atom moving through 2p 3d 4f 5d 4p 3s, sloshing between states | emits a photon in a Balmer-line colour; the cloud flares as it passes |
-| `sierpinski` | an endless zoom, drawn by testing `u AND v == 0` bit by bit | sends a shock out from the cursor |
-| `threebody` | the figure-eight solution to the three-body problem, with its gravitational field | the cursor is a fourth mass, heavier for a moment on each key |
+```bash
+ghostfx --add sahaj-b/cursor-shaders         # cursor trails, ripples and booms
+ghostfx --add hackrdotsh/ghostty-shaders     # CRTs, bloom, glitches and more
+ghostfx --add OWNER/REPO                     # any GitHub repo with .glsl files
+```
 
-They take their colours from your theme, draw only on empty background, and dim around text.
-Each has its knobs at the top of the file, `STRENGTH` first. At 1080p on an Intel HD 530 they
-cost 5 to 11 ms a frame, so run one at a time on integrated graphics.
-
-## The three cursor effects
-
-Each one draws a different part of a jump, so they work alone or stacked.
-
-![The three cursor shaders alone, and stacked together](docs/cursors.png)
-
-| Shader | The part it draws | What typing does |
-|---|---|---|
-| `cursor_rain` | the wake: cells along the path turn to glyphs, and code drips from them | sheds a glyph or two |
-| `cursor_circuit` | the route: a circuit-board track with 45° bends, and a pulse running down it | nothing |
-| `cursor_lock` | the arrival: brackets swing in and snap shut around the cursor | a small nudge |
-
-They use your theme's green and your cursor's colour, on dark and light themes. For all three,
-tick them in that order and put any screen effect last. At 1080p on the same HD 530 each costs
-1 to 3 ms a frame while it plays, about 7.5 ms for the stack, and under 1 ms each the rest of the time.
-
-ghostfx picks up any `.glsl` file in `~/.config/ghostty/shaders/ghostty/`. Two good places to find more:
-[sahaj-b/ghostty-cursor-shaders](https://github.com/sahaj-b/ghostty-cursor-shaders) for cursor effects and
-[m-ahdal/ghostty-shaders](https://github.com/m-ahdal/ghostty-shaders) for screen effects.
+Run the same command again to update one. Files of yours with the same name are never replaced.
+You can also drop any `.glsl` file into `~/.config/ghostty/shaders/ghostty/` yourself.
 
 ## The details
 
@@ -145,6 +124,8 @@ unparseable, ghostfx refuses to write to it rather than replace what is in there
 ```bash
 ghostfx --list             # print the stack, every available shader and preset
 ghostfx --preset showoff   # apply a saved preset and exit
+ghostfx --add              # suggest shader collections
+ghostfx --add OWNER/REPO   # download one, or update it
 ghostfx --save-preset NAME           # save the configured stack, replacing NAME
 ghostfx --rename-preset OLD NEW
 ghostfx --delete-preset NAME
@@ -221,6 +202,21 @@ different key, and any `# custom-shader = …` line you have commented out on pu
 </details>
 
 <details>
+<summary><b>Where added shaders go</b></summary>
+
+`--add` clones the repository into `~/.config/ghostty/collections/OWNER/REPO` and links its
+shaders into `~/.config/ghostty/shaders/ghostty/`. To remove a collection, delete its folder;
+running `--add` for another one never touches it. It needs `git`.
+
+[Afterglow](https://github.com/etensor/afterglow) uses the same folders, so a collection added
+from either tool shows up in both.
+
+Shaders run on your graphics card and cannot read your files, but they do see what is on
+your terminal's screen and draw over it. Add collections you trust.
+
+</details>
+
+<details>
 <summary><b>What "broken" means</b></summary>
 
 A shader is flagged `broken` if it is implausibly small, has no `mainImage(` entry
@@ -247,7 +243,7 @@ what it must never touch, and it helped me build it. The other one, made with Co
 [Afterglow](https://github.com/etensor/afterglow). They ended up with quite different
 personalities, so I kept both.
 
-It has 184 tests (`bun test`), many of them there to protect your config file. If something
+It has 192 tests (`bun test`), many of them there to protect your config file. If something
 breaks or you have an idea, [open an issue](https://github.com/etensor/ghostfx/issues).
 
 MIT licensed.

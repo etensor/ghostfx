@@ -10,6 +10,7 @@ import {
   spliceShaderLines,
   writeConfigAtomic,
 } from "./config";
+import { SUGGESTED, addCollection, parseRepo } from "./collections";
 import { ghosttyVersion, launchThrowaway, reloadConfig, spawnReal } from "./ghostty";
 import { listShaders, missingShader, type Shader } from "./shaders";
 import {
@@ -39,6 +40,7 @@ interface Options {
   live: boolean;
   command:
     | "tui"
+    | "add"
     | "list"
     | "clear"
     | "revert"
@@ -48,7 +50,7 @@ interface Options {
     | "savePreset"
     | "deletePreset"
     | "renamePreset";
-  /** Names given to the preset commands, in order. */
+  /** Names given to --add and the preset commands, in order. */
   names: string[];
 }
 
@@ -56,6 +58,8 @@ const HELP = `ghostfx — compose Ghostty's stacked GLSL shaders
 
   ghostfx                 open the stack editor
   ghostfx --list          print the current stack, shaders and presets
+  ghostfx --add OWNER/REPO           download a shader collection, or update it
+  ghostfx --add           suggest some collections
   ghostfx --preset NAME   apply a saved preset and exit
   ghostfx --save-preset NAME         save the current stack, replacing NAME
   ghostfx --rename-preset OLD NEW    rename a preset
@@ -102,6 +106,10 @@ function parseArgs(argv: string[]): Options | { error: string } {
         case "--state": opts.stateDir = next(); break;
         case "--no-live": opts.live = false; break;
         case "--list": opts.command = "list"; break;
+        case "--add":
+          opts.command = "add";
+          opts.names = argv[i + 1] && !argv[i + 1]!.startsWith("--") ? [next()] : [];
+          break;
         case "--clear": opts.command = "clear"; break;
         case "--revert": opts.command = "revert"; break;
         case "--help": case "-h": opts.command = "help"; break;
@@ -183,6 +191,30 @@ async function loadShaders(opts: Options, stack: string[]): Promise<Shader[]> {
   return [...found, ...ghosts];
 }
 
+async function runAdd(opts: Options): Promise<void> {
+  const [name] = opts.names;
+  if (name === undefined) {
+    const width = Math.max(...SUGGESTED.map(([repo]) => repo.length));
+    process.stdout.write("collections to start from:\n\n");
+    for (const [repo, about] of SUGGESTED) process.stdout.write(`  ${repo.padEnd(width)}  ${about}\n`);
+    process.stdout.write("\nadd one with: ghostfx --add OWNER/REPO (any GitHub repo with .glsl files works)\n");
+    return;
+  }
+
+  const repo = parseRepo(name) ?? die(`"${name}" is not a GitHub repo, expected OWNER/REPO`);
+  const result = await addCollection(repo, dirname(opts.configPath), opts.shaderDir).catch((err: Error) =>
+    die(err.message),
+  );
+  if (result.total === 0) die(`${repo} has no Ghostty shaders in it`);
+
+  if (result.stale) process.stderr.write(`ghostfx: could not update ${repo}, using the copy already here\n`);
+  process.stdout.write(`${repo}: ${result.total} shaders, ${result.linked.length} new\n`);
+  for (const shader of result.linked) process.stdout.write(`  + ${shader}\n`);
+  if (result.kept.length > 0) {
+    process.stdout.write(`  kept your own ${result.kept.join(", ")}\n`);
+  }
+}
+
 async function runList(opts: Options): Promise<void> {
   const stack = readShaderPaths(await readConfig(opts.configPath));
   const shaders = await loadShaders(opts, stack);
@@ -190,7 +222,7 @@ async function runList(opts: Options): Promise<void> {
   if (shaders.length === 0) {
     process.stdout.write(
       `no shaders found in ${opts.shaderDir}\n` +
-        `  try: github.com/sahaj-b/ghostty-cursor-shaders\n`,
+        `  try: ghostfx --add ${SUGGESTED[0]![0]}\n`,
     );
     return;
   }
@@ -420,6 +452,9 @@ try {
       break;
     case "version":
       process.stdout.write(`ghostfx ${VERSION}\n`);
+      break;
+    case "add":
+      await runAdd(opts);
       break;
     case "list":
       await runList(opts);
