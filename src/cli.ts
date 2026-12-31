@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 
 import {
   backupConfig,
@@ -12,8 +12,9 @@ import {
 } from "./config";
 import { SUGGESTED, addCollection, parseRepo } from "./collections";
 import { COLOUR_NAMES, makeVariants, refreshVariants } from "./colours";
-import { ghosttyVersion, launchThrowaway, reloadConfig, spawnReal } from "./ghostty";
+import { canReload, ghosttyVersion, launchThrowaway, reloadConfig, spawnReal } from "./ghostty";
 import {
+  classifySource,
   listShaders,
   missingShader,
   resolveNames,
@@ -41,6 +42,7 @@ interface Options {
   vibesDir: string;
   stateDir: string;
   live: boolean;
+  json: boolean;
   command:
     | "tui"
     | "add"
@@ -62,6 +64,7 @@ const HELP = `ghostfx — compose Ghostty's stacked GLSL shaders
 
   ghostfx                 open the stack editor
   ghostfx --list          print the current stack, shaders and presets
+  ghostfx --list --json   the same and more, for scripts and agents
   ghostfx --set NAME[@COLOUR]...     replace the stack, in this order, and exit
   ghostfx --add OWNER/REPO           download a shader collection, or update it
   ghostfx --add           suggest some collections
@@ -97,6 +100,7 @@ function parseArgs(argv: string[]): Options | { error: string } {
     vibesDir: join(XDG_CONFIG, "afterglow", "vibes"),
     stateDir: join(XDG_STATE, "ghostfx"),
     live: true,
+    json: false,
     command: "tui",
     names: [],
   };
@@ -115,6 +119,7 @@ function parseArgs(argv: string[]): Options | { error: string } {
         case "--presets": opts.presetsPath = next(); break;
         case "--state": opts.stateDir = next(); break;
         case "--no-live": opts.live = false; break;
+        case "--json": opts.json = true; break;
         case "--list": opts.command = "list"; break;
         case "--add":
           opts.command = "add";
@@ -141,6 +146,7 @@ function parseArgs(argv: string[]): Options | { error: string } {
     }
   }
 
+  if (opts.json && opts.command !== "list") return { error: "--json goes with --list" };
   return opts;
 }
 
@@ -265,6 +271,46 @@ async function runList(opts: Options): Promise<void> {
   for (const { name, paths, from } of presets) {
     process.stdout.write(`  ${name} (${paths.length})${from ? " from Afterglow" : ""}\n`);
   }
+}
+
+/**
+ * What an agent or a script needs to pick a look, in one call. Names are written
+ * the way --set takes them. Treat the shape as public: add to it, do not rename.
+ */
+async function runListJson(opts: Options): Promise<void> {
+  const stack = readShaderPaths(await readConfig(opts.configPath));
+  const shaders = await loadShaders(opts, []);
+  const presets = await allPresets(opts.presetsPath, opts.vibesDir);
+  const nameOf = (path: string) => basename(path, ".glsl");
+  /** Judged by the file itself, since the config can name one from outside the shader directory. */
+  const classOf = async (path: string) => {
+    const file = Bun.file(resolve(dirname(opts.configPath), path.replace(/^~(?=\/)/, homedir())));
+    const src = await file.text().catch(() => null);
+    return src === null ? "missing" : (shaderFor(shaders, path)?.klass ?? classifySource(src, file.size));
+  };
+
+  const out = {
+    stack: await Promise.all(
+      stack.map(async (path) => ({ name: nameOf(path), path, class: await classOf(path) })),
+    ),
+    preset: presets.find((p) => samePaths(p.paths, stack))?.name ?? null,
+    shaders: shaders.map((s) => ({
+      name: s.name,
+      class: s.klass,
+      about: s.about ?? null,
+      collection: s.collection ?? null,
+      takesColour: s.takesColour ?? false,
+    })),
+    colours: COLOUR_NAMES,
+    presets: presets.map((p) => ({
+      name: p.name,
+      source: p.from ?? "ghostfx",
+      shaders: p.paths.map(nameOf),
+      missing: p.paths.filter((path) => !shaderFor(shaders, path)).map(nameOf),
+    })),
+    liveReload: canReload(),
+  };
+  process.stdout.write(JSON.stringify(out, null, 2) + "\n");
 }
 
 async function runPreset(opts: Options, name: string): Promise<void> {
@@ -499,7 +545,7 @@ try {
       await runAdd(opts);
       break;
     case "list":
-      await runList(opts);
+      await (opts.json ? runListJson(opts) : runList(opts));
       break;
     case "clear":
       await makeApplier(opts)([]);

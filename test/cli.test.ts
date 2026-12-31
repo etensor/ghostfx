@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -356,6 +356,43 @@ test("a preset with a colour makes the file again when it is gone", async () => 
   expect(r.code).toBe(1);
   expect(r.stderr).toMatch(/no shader named glow/);
   expect(await config()).toBe("font-size = 12\n");
+});
+
+test("--list --json describes the stack, shaders, colours and presets", async () => {
+  const { root, shaders, vibe, ghostfx } = await home(
+    "custom-shader = shaders/ghostty/glow@green.glsl\ncustom-shader = /gone/x.glsl\n",
+  );
+  const linked = join(root, "config", "ghostty", "collections", "o", "r", "cursor", "spark.glsl");
+  await Bun.write(linked, TINTABLE);
+  await symlink(linked, join(shaders, "spark.glsl"));
+  await vibe("daily", ["shaders/ghostty/crt.glsl", "shaders/ghostty/lost.glsl"]);
+
+  // The coloured file the config names is not there yet.
+  expect(JSON.parse((await ghostfx("--list", "--json")).stdout).stack[0].class).toBe("missing");
+  await ghostfx("--set", "glow@green", "crt");
+  await ghostfx("--save-preset", "mine");
+  const out = JSON.parse((await ghostfx("--list", "--json")).stdout);
+
+  expect(out.stack).toEqual([
+    { name: "glow@green", path: "shaders/ghostty/glow@green.glsl", class: "cursor" },
+    { name: "crt", path: "shaders/ghostty/crt.glsl", class: "screen" },
+  ]);
+  expect(out.preset).toBe("mine");
+  expect(out.shaders.map((s: { name: string }) => s.name)).toEqual(["bad", "crt", "cursor_rain", "glow", "spark"]);
+  expect(out.shaders[3]).toEqual({
+    name: "glow",
+    class: "cursor",
+    about: "a soft light around the cursor.",
+    collection: null,
+    takesColour: true,
+  });
+  expect(out.shaders[4].collection).toBe("o/r");
+  expect(out.colours).toContain("cursor");
+  expect(out.presets).toEqual([
+    { name: "mine", source: "ghostfx", shaders: ["glow@green", "crt"], missing: [] },
+    { name: "daily", source: "afterglow", shaders: ["crt", "lost"], missing: ["lost"] },
+  ]);
+  expect(typeof out.liveReload).toBe("boolean");
 });
 
 test("--list shows a coloured shader as one row", async () => {

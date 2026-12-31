@@ -32,6 +32,11 @@ export function reloadArgs(): string[] {
   ];
 }
 
+/** Whether a reload can work here at all. Asking Ghostty itself would mean reloading it. */
+export function canReload(): boolean {
+  return process.platform === "linux" && Bun.which("gdbus") !== null;
+}
+
 /**
  * A window with its own shader stack and no writes to the config.
  *
