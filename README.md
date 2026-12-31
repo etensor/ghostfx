@@ -58,6 +58,30 @@ Press `space` to pick shaders, `L` for live mode and `?` for help. If you regret
 Reloading on its own works on Linux. On macOS the config is written the same way, but you
 reload it yourself with `cmd+shift+,`.
 
+## Ask your agent
+
+If you use [Claude Code](https://claude.com/claude-code), teach it ghostfx once:
+
+```bash
+ghostfx --install-skill
+```
+
+Then say it in your own words: *pimp my terminal*, *something retro and green*, *calmer*,
+*put it back how it was*. It saves the look you have, picks shaders that go together and applies
+them while you watch. Other agents can read [the same page](skills/ghostfx/SKILL.md).
+
+## Colours
+
+Some shaders take a colour. Press `c` on one in the stack to go through them, or name it:
+
+```bash
+ghostfx --set mandelbrot cursor_lambda@green   # these shaders, in this order
+ghostfx --set cursor_lambda@ff8800             # any colour, as six hex digits
+```
+
+There is `yellow`, `amber`, `green`, `cyan`, `blue`, `purple`, `pink`, `red` and `white`, and
+`cursor`, which follows your theme's cursor. `ghostfx --list --json` says which shaders take one.
+
 ## Add shaders
 
 ghostfx installs [gtty-shaders](https://github.com/etensor/gtty-shaders), my own collection, which
@@ -82,6 +106,7 @@ You can also drop any `.glsl` file into `~/.config/ghostty/shaders/ghostty/` you
 | `↑` `↓` / `k` `j` | move the selection |
 | `space` / `enter` | toggle — appends to the end of the stack, or removes |
 | `K` `J` | move the selected entry earlier / later in the stack |
+| `c` | next colour, for a shader in the stack that takes one |
 | `L` | live mode: write and reload on every change |
 | `a` | apply now (when live is off) |
 | `w` | throwaway window running this stack, config untouched |
@@ -113,7 +138,11 @@ has since gone missing.
 Deleting, updating and saving over a different preset ask first. In the status line
 the loaded preset is bold, with a `*` once the stack has drifted from it.
 
-They live in `~/.config/ghostfx/presets.json`. If a hand edit leaves that file
+Looks saved in [Afterglow](https://github.com/etensor/afterglow) are listed too, after yours. You
+can load them, and `e` then `s` saves a copy here. ghostfx never changes Afterglow's files, and if you
+both use a name, yours wins. Afterglow lists your presets the same way.
+
+Your presets live in `~/.config/ghostfx/presets.json`. If a hand edit leaves that file
 unparseable, ghostfx refuses to write to it rather than replace what is in there.
 
 </details>
@@ -123,7 +152,9 @@ unparseable, ghostfx refuses to write to it rather than replace what is in there
 
 ```bash
 ghostfx --list             # print the stack, every available shader and preset
+ghostfx --list --json      # the same and more, for programs
 ghostfx --preset showoff   # apply a saved preset and exit
+ghostfx --set mandelbrot cursor_lambda@green   # replace the stack with these, in order
 ghostfx --add              # suggest shader collections
 ghostfx --add OWNER/REPO   # download one, or update it
 ghostfx --save-preset NAME           # save the configured stack, replacing NAME
@@ -134,7 +165,8 @@ ghostfx --revert           # restore the most recent backup
 ```
 
 `--preset` is the scriptable one: bind it to a shell alias and switch looks without
-opening anything.
+opening anything. `--set` checks every name first. If one is wrong it changes nothing and
+suggests what you may have meant.
 
 </details>
 
@@ -217,6 +249,24 @@ your terminal's screen and draw over it. Add collections you trust.
 </details>
 
 <details>
+<summary><b>How colours work</b></summary>
+
+A shader takes a colour when it has exactly one line like this:
+
+```glsl
+#define ACCENT vec3(1.00, 0.78, 0.20) // yellow
+```
+
+`cursor_lambda@green` is a copy of the shader with that line replaced, saved next to it as
+`cursor_lambda@green.glsl`. It has to be a separate file: Ghostty only recompiles when the list of
+shaders changes, not when a file does. The copies are made when something asks for them and
+refreshed by `--add`. A file of yours with that name is never overwritten.
+
+They are ordinary shader files, so Afterglow and Ghostty itself can use them too.
+
+</details>
+
+<details>
 <summary><b>What "broken" means</b></summary>
 
 A shader is flagged `broken` if it is implausibly small, has no `mainImage(` entry
@@ -243,7 +293,7 @@ what it must never touch, and it helped me build it. The other one, made with Co
 [Afterglow](https://github.com/etensor/afterglow). They ended up with quite different
 personalities, so I kept both.
 
-It has 192 tests (`bun test`), many of them there to protect your config file. If something
+It has 230 tests (`bun test`), many of them there to protect your config file. If something
 breaks or you have an idea, [open an issue](https://github.com/etensor/ghostfx/issues).
 
 MIT licensed.
