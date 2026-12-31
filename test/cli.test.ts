@@ -459,3 +459,22 @@ test("every command the skill teaches is one ghostfx has", async () => {
   expect(flags.length).toBeGreaterThan(4);
   for (const flag of flags) expect(stdout).toContain(flag);
 });
+
+test("without --config, the older file name works, and the newer one wins", async () => {
+  const xdg = await mkdtemp(join(tmpdir(), "ghostfx-xdg-"));
+  const older = join(xdg, "ghostty", "config");
+  const newer = join(xdg, "ghostty", "config.ghostty");
+  await mkdir(join(xdg, "ghostty"));
+  const env = { XDG_CONFIG_HOME: xdg, XDG_STATE_HOME: join(xdg, "state") };
+
+  await writeFile(older, "font-size = 12\ncustom-shader = a.glsl\n");
+  expect((await run(["--clear"], env)).code).toBe(0);
+  expect(await Bun.file(older).text()).toBe("font-size = 12\n");
+  expect(await Bun.file(newer).exists()).toBe(false);
+
+  await writeFile(older, "custom-shader = a.glsl\n");
+  await writeFile(newer, "custom-shader = b.glsl\n");
+  await run(["--clear"], env);
+  expect(await Bun.file(older).text()).toBe("custom-shader = a.glsl\n");
+  expect(await Bun.file(newer).text()).not.toContain("custom-shader");
+});

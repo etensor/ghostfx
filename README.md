@@ -293,7 +293,7 @@ what it must never touch, and it helped me build it. The other one, made with Co
 [Afterglow](https://github.com/etensor/afterglow). They ended up with quite different
 personalities, so I kept both.
 
-It has 230 tests (`bun test`), many of them there to protect your config file. If something
+It has 231 tests (`bun test`), many of them there to protect your config file. If something
 breaks or you have an idea, [open an issue](https://github.com/etensor/ghostfx/issues).
 
 MIT licensed.

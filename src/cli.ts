@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 
@@ -33,6 +34,11 @@ const KEEP_BACKUPS = 10;
 const APPLY_DEBOUNCE_MS = 200;
 
 const XDG_CONFIG = process.env["XDG_CONFIG_HOME"] ?? join(homedir(), ".config");
+/** Ghostty used to call its config `config`, and still reads it. Most people have that one. */
+function defaultConfig(): string {
+  const [current, older] = ["config.ghostty", "config"].map((f) => join(XDG_CONFIG, "ghostty", f)) as [string, string];
+  return !existsSync(current) && existsSync(older) ? older : current;
+}
 const XDG_STATE = process.env["XDG_STATE_HOME"] ?? join(homedir(), ".local", "state");
 
 interface Options {
@@ -78,7 +84,7 @@ const HELP = `ghostfx — compose Ghostty's stacked GLSL shaders
   ghostfx --clear         remove every custom-shader line and exit
   ghostfx --revert        restore the most recent config backup
 
-  --config PATH    config file   (default ~/.config/ghostty/config.ghostty)
+  --config PATH    config file   (default ~/.config/ghostty/config.ghostty, or config)
   --shaders DIR    shader dir    (default ~/.config/ghostty/shaders/ghostty)
   --presets PATH   presets file  (default ~/.config/ghostfx/presets.json)
   --state DIR      backup dir    (default ~/.local/state/ghostfx)
@@ -97,7 +103,7 @@ where they also cover the cursor trail drawn before them.
 
 function parseArgs(argv: string[]): Options | { error: string } {
   const opts: Options = {
-    configPath: join(XDG_CONFIG, "ghostty", "config.ghostty"),
+    configPath: defaultConfig(),
     shaderDir: join(XDG_CONFIG, "ghostty", "shaders", "ghostty"),
     presetsPath: join(XDG_CONFIG, "ghostfx", "presets.json"),
     vibesDir: join(XDG_CONFIG, "afterglow", "vibes"),
