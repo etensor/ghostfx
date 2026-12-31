@@ -1,9 +1,19 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const CLI = join(import.meta.dir, "..", "src", "cli.ts");
+// Nothing here may read or write the real home, whatever flags a test leaves out.
+const HOME = await mkdtemp(join(tmpdir(), "ghostfx-home-"));
+const ENV = {
+  ...process.env,
+  HOME,
+  XDG_CONFIG_HOME: join(HOME, ".config"),
+  XDG_STATE_HOME: join(HOME, ".local", "state"),
+  // No session bus: a test run must not reload the terminal it is running in.
+  DBUS_SESSION_BUS_ADDRESS: "unix:path=/nonexistent",
+};
 
 async function sandbox(configBody: string, shaderNames: string[] = []) {
   const configDir = await mkdtemp(join(tmpdir(), "ghostfx-cli-"));
@@ -27,8 +37,7 @@ async function run(args: string[], env: Record<string, string> = {}) {
   const proc = Bun.spawn(["bun", CLI, ...args], {
     stdout: "pipe",
     stderr: "pipe",
-    // No session bus: a test run must not reload the terminal it is running in.
-    env: { ...process.env, DBUS_SESSION_BUS_ADDRESS: "unix:path=/nonexistent", ...env },
+    env: { ...ENV, ...env },
   });
   const [stdout, stderr] = await Promise.all([
     new Response(proc.stdout).text(),
@@ -205,7 +214,7 @@ test("--list survives its output being piped into head", async () => {
   );
   const proc = Bun.spawn(
     ["sh", "-c", `bun ${CLI} --list --config ${configPath} --shaders ${shaderDir} | head -2`],
-    { stdout: "pipe", stderr: "pipe" },
+    { stdout: "pipe", stderr: "pipe", env: ENV },
   );
   const stderr = await new Response(proc.stderr).text();
   await proc.exited;
@@ -274,3 +283,87 @@ test("a preset name that is an object builtin is just an unknown preset", async 
   expect(r.code).toBe(1);
   expect(r.stderr).toMatch(/no preset named/);
 });
+
+const TINTABLE = `// glow: a soft light around the cursor.\n#define ACCENT vec3(1.00, 0.78, 0.20) // yellow.\nvoid mainImage(out vec4 c, in vec2 p){ iCurrentCursor; c = vec4(ACCENT, 1); }\n`.padEnd(400, "/");
+
+/** A whole config directory the way ghostfx finds it on its own, with no path flags. */
+async function home(configBody = "font-size = 12\n") {
+  const root = await mkdtemp(join(tmpdir(), "ghostfx-kit-"));
+  const env = { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state") };
+  const ghostty = join(root, "config", "ghostty");
+  const shaders = join(ghostty, "shaders", "ghostty");
+  const plain = (extra = "") => `void mainImage(out vec4 c, in vec2 p){ ${extra} c = vec4(1); }\n`.padEnd(400, "/");
+  await Bun.write(join(ghostty, "config.ghostty"), configBody);
+  await Bun.write(join(shaders, "glow.glsl"), TINTABLE);
+  await Bun.write(join(shaders, "crt.glsl"), plain());
+  await Bun.write(join(shaders, "cursor_rain.glsl"), plain("iCurrentCursor;"));
+  await Bun.write(join(shaders, "bad.glsl"), "404: Not Found\n");
+  const config = () => Bun.file(join(ghostty, "config.ghostty")).text();
+  const vibe = (name: string, body: unknown) =>
+    Bun.write(join(root, "config", "afterglow", "vibes", `${name}.json`), JSON.stringify(body));
+  return { root, shaders, config, vibe, ghostfx: (...args: string[]) => run(args, env) };
+}
+
+test("--set replaces the stack in the order given and makes the colours it needs", async () => {
+  const { shaders, config, ghostfx } = await home(
+    "# mine\ncustom-shader = shaders/ghostty/cursor_rain.glsl\nfont-size = 12\n",
+  );
+  const r = await ghostfx("--set", "glow@green", "crt");
+  expect(r.code).toBe(0);
+  expect(r.stdout).toContain("1. shaders/ghostty/glow@green.glsl\n  2. shaders/ghostty/crt.glsl");
+  expect(await config()).toBe(
+    "# mine\ncustom-shader = shaders/ghostty/glow@green.glsl\ncustom-shader = shaders/ghostty/crt.glsl\nfont-size = 12\n",
+  );
+  expect(await Bun.file(join(shaders, "glow@green.glsl")).text()).toContain("#define ACCENT vec3(");
+
+  expect((await ghostfx("--revert")).code).toBe(0);
+  expect(await config()).toContain("cursor_rain.glsl");
+});
+
+test("--set with a name it cannot use writes nothing and says what it knows", async () => {
+  const { shaders, config, ghostfx } = await home();
+  const cases: Array<[string[], RegExp]> = [
+    [["glow@green", "rain"], /no shader named "rain", did you mean cursor_rain\?/],
+    [["cursor_rian"], /did you mean cursor_rain/],
+    [["glow@gren"], /no colour named "gren".*yellow/],
+    [["crt@green"], /crt does not take a colour/],
+    [["bad"], /bad is broken/],
+    [["glwo", "bad"], /glow[^]*bad is broken/],
+    [[], /needs shader names/],
+  ];
+  for (const [names, reason] of cases) {
+    const r = await ghostfx("--set", ...names);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toMatch(reason);
+  }
+  expect(await config()).toBe("font-size = 12\n");
+  expect(await Bun.file(join(shaders, "glow@green.glsl")).exists()).toBe(false);
+});
+
+test("a preset with a colour makes the file again when it is gone", async () => {
+  const { shaders, ghostfx, config } = await home();
+  await ghostfx("--set", "glow@ff8800");
+  await ghostfx("--save-preset", "hot");
+  await ghostfx("--clear");
+  await rm(join(shaders, "glow@ff8800.glsl"));
+  expect((await ghostfx("--preset", "hot")).code).toBe(0);
+  expect(await Bun.file(join(shaders, "glow@ff8800.glsl")).text()).toContain("vec3(1.000, 0.533, 0.000)");
+
+  await ghostfx("--clear");
+  await rm(join(shaders, "glow@ff8800.glsl"));
+  await rm(join(shaders, "glow.glsl"));
+  const r = await ghostfx("--preset", "hot");
+  expect(r.code).toBe(1);
+  expect(r.stderr).toMatch(/no shader named glow/);
+  expect(await config()).toBe("font-size = 12\n");
+});
+
+test("--list shows a coloured shader as one row", async () => {
+  const { ghostfx } = await home();
+  await ghostfx("--set", "crt", "glow@green");
+  const { stdout } = await ghostfx("--list");
+  expect(stdout).toContain("  2. shaders/ghostty/glow@green.glsl\n");
+  expect(stdout).toMatch(/^  2 cursor   shaders\/ghostty\/glow\.glsl$/m);
+  expect(stdout.match(/glow/g)).toHaveLength(2);
+});
+

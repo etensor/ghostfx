@@ -1,7 +1,8 @@
-import type { Preset } from "../presets";
-import type { Shader, ShaderClass } from "../shaders";
+import { hexOf, parseVariant } from "../colours";
+import { type Preset, samePaths } from "../presets";
+import { type Shader, type ShaderClass, shaderFor, stackIndex } from "../shaders";
 import type { Effect } from "./app";
-import { bold, dim, paint, RESET, REVERSE } from "./theme";
+import { bold, dim, paint, paintHex, RESET, REVERSE } from "./theme";
 
 export interface AppState {
   shaders: Shader[];
@@ -39,9 +40,6 @@ const MAX_NAME_WIDTH = 30;
 export function activePreset(s: AppState): Preset | null {
   return s.presets.find((p) => p.name === s.active) ?? null;
 }
-
-const samePaths = (a: string[], b: string[]) =>
-  a.length === b.length && a.every((path, i) => path === b[i]);
 
 export function isModified(s: AppState): boolean {
   const preset = activePreset(s);
@@ -123,6 +121,17 @@ function header(s: AppState): string {
   return left + " ".repeat(gap) + right;
 }
 
+/** The colour a shader has in the stack, if it is there in one. */
+function colourOf(s: AppState, shader: Shader): string | null {
+  const path = s.stack[stackIndex(s.shaders, s.stack, shader)];
+  return path === undefined || path === shader.relPath ? null : (parseVariant(path)?.colour ?? null);
+}
+
+function paintColour(colour: string, text: string): string {
+  const hex = hexOf(colour);
+  return hex === null ? paint("accent", text) : paintHex(hex, text);
+}
+
 function listRows(s: AppState): string[] {
   if (s.shaders.length === 0) {
     return [
@@ -143,14 +152,20 @@ function listRows(s: AppState): string[] {
 
   return slice.map((shader, i) => {
     const index = scroll + i;
-    const position = s.stack.indexOf(shader.relPath) + 1;
+    const position = stackIndex(s.shaders, s.stack, shader) + 1;
     const selected = index === s.cursor;
     const inStack = position > 0;
 
     const sel = selected ? paint("accent", "▸") : " ";
     const mark = inStack ? paint("accent", MARK[shader.klass]) : dim("○");
-    const name = fit(shader.name, nameWidth);
-    const label = selected ? bold(name) : paint("text", name);
+    const colour = colourOf(s, shader);
+    const tag = colour === null ? "" : ` @${colour}`;
+    // Next to the name rather than in a column of its own, so it reads as --set takes it.
+    const name = fit(shader.name, Math.min(shader.name.length, nameWidth - tag.length));
+    const label =
+      (selected ? bold(name) : paint("text", name)) +
+      (colour === null ? "" : paintColour(colour, tag)) +
+      " ".repeat(Math.max(0, nameWidth - name.length - tag.length));
     const pos = inStack ? paint("accent", badge(position)) : " ";
     const klass = paint(CLASS_COLOR[shader.klass], fit(shader.klass, 7));
 
@@ -166,9 +181,9 @@ function previewRows(s: AppState, stack: string[]): string[] {
   const budget = previewHeight(s.height, stack.length);
   // The last row becomes the "and more" line when they do not all fit.
   const shown = stack.slice(0, stack.length > budget ? budget - 1 : budget);
-  const usable = new Set(s.shaders.filter((sh) => sh.klass !== "missing").map((sh) => sh.relPath));
   const rows = shown.map((relPath) => {
-    const gone = usable.has(relPath) ? "" : ` ${paint("broken", "⚠ missing")}`;
+    const found = (shaderFor(s.shaders, relPath)?.klass ?? "missing") !== "missing";
+    const gone = found ? "" : ` ${paint("broken", "⚠ missing")}`;
     return `  ${dim("custom-shader = ")}${paint("text", relPath)}${gone}`;
   });
   if (stack.length > shown.length) {
@@ -184,8 +199,7 @@ function previewRows(s: AppState, stack: string[]): string[] {
  * but a legitimate choice, so this is a hint and never a block.
  */
 function orderHint(s: AppState): string | null {
-  const klassOf = new Map(s.shaders.map((sh) => [sh.relPath, sh.klass]));
-  const classes = s.stack.map((p) => klassOf.get(p));
+  const classes = s.stack.map((p) => shaderFor(s.shaders, p)?.klass);
   const firstScreen = classes.indexOf("screen");
   const lastCursor = classes.lastIndexOf("cursor");
   if (firstScreen !== -1 && lastCursor !== -1 && firstScreen < lastCursor) {
@@ -262,6 +276,10 @@ function footer(s: AppState): string {
   if (s.mode === "presets") {
     return `  ${dim("enter load · e edit · u update · r rename · d delete · esc back")}`;
   }
+  // Only offered where it does something, in the place of the longest hint.
+  if (s.shaders[s.cursor]?.takesColour) {
+    return `  ${dim("space toggle · c colour · J/K order · s save · p presets · ? help · q quit")}`;
+  }
   return `  ${dim("space toggle · J/K order · w window · s save · p presets · ? help · q quit")}`;
 }
 
@@ -274,7 +292,7 @@ function selectedDetail(s: AppState): string {
       ? "not a usable shader — would break the whole pipeline"
       : shader.klass === "missing"
         ? "referenced by your config but missing from disk"
-        : `${shader.klass} effect`;
+        : `${shader.klass} effect${shader.takesColour ? " · takes a colour" : ""}`;
   return `  ${paint("text", shader.name)}${dim(".glsl")} ${dim("·")} ${dim(kb)} ${dim("·")} ${dim(note)}`;
 }
 
@@ -285,6 +303,7 @@ function helpRows(): string[] {
     `  ${paint("accent", "↑ ↓ / k j")}   move the selection`,
     `  ${paint("accent", "space")}       toggle — appends to the end of the stack, or removes`,
     `  ${paint("accent", "K / J")}       move the selected entry earlier / later in the stack`,
+    `  ${paint("accent", "c")}           next colour, for a shader in the stack that takes one`,
     `  ${paint("accent", "L")}           live mode: write and reload on every change`,
     `  ${paint("accent", "a")}           apply now (when live is off)`,
     `  ${paint("accent", "w")}           throwaway window running this stack, config untouched`,

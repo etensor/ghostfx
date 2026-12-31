@@ -1,4 +1,5 @@
-import type { Shader } from "../shaders";
+import { COLOUR_NAMES, parseVariant, variantPath } from "../colours";
+import { type Shader, shaderFor, stackIndex } from "../shaders";
 import { activePreset, type AppState, fitScroll, visibleRows } from "./render";
 
 /**
@@ -52,7 +53,7 @@ function toggle(s: AppState): Step {
   const shader = s.shaders[s.cursor];
   if (!shader) return step(s);
 
-  const at = s.stack.indexOf(shader.relPath);
+  const at = stackIndex(s.shaders, s.stack, shader);
   if (at !== -1) {
     // Removal is always allowed, including for broken and missing entries —
     // that is how you get out of a bad stack.
@@ -71,7 +72,7 @@ function reorder(s: AppState, delta: number): Step {
   const shader = s.shaders[s.cursor];
   if (!shader) return step(s);
 
-  const from = s.stack.indexOf(shader.relPath);
+  const from = stackIndex(s.shaders, s.stack, shader);
   const to = from + delta;
   if (from === -1 || to < 0 || to >= s.stack.length) return step(s);
 
@@ -81,11 +82,31 @@ function reorder(s: AppState, delta: number): Step {
   return applied(s, { stack });
 }
 
+/** Off, then every named colour, then off again. The shader keeps its place in the stack. */
+function recolour(s: AppState): Step {
+  const shader = s.shaders[s.cursor];
+  if (!shader) return step(s);
+  if (!shader.takesColour) return step({ ...s, message: `${shader.name} does not take a colour` });
+  const at = stackIndex(s.shaders, s.stack, shader);
+  if (at === -1) return step({ ...s, message: "add it with space first, then c changes its colour" });
+
+  const cycle = [null, ...COLOUR_NAMES];
+  const now = s.stack[at]!;
+  const from = cycle.indexOf(now === shader.relPath ? null : (parseVariant(now)?.colour ?? null));
+  for (let i = 1; i <= cycle.length; i++) {
+    const path = variantPath(shader.relPath, cycle[(from + i) % cycle.length]!);
+    // Skips a colour already in the stack, and a file of yours that has the name.
+    if (s.stack.includes(path) || shaderFor(s.shaders, path) !== shader) continue;
+    return applied(s, { stack: s.stack.with(at, path) });
+  }
+  return step(s);
+}
+
 function loadPreset(s: AppState, index: number): Step {
   const preset = s.presets[index];
   if (!preset) return step(s);
-  const onDisk = new Set(s.shaders.filter((sh) => sh.klass !== "missing").map((sh) => sh.relPath));
-  const gone = preset.paths.filter((p) => !onDisk.has(p)).length;
+  const found = (path: string) => (shaderFor(s.shaders, path)?.klass ?? "missing") !== "missing";
+  const gone = preset.paths.filter((p) => !found(p)).length;
   const message =
     `loaded "${preset.name}"` +
     (gone > 0 ? ` — ${gone} of its shaders ${gone === 1 ? "is" : "are"} missing from disk` : "");
@@ -236,6 +257,9 @@ export function handleKey(prev: AppState, key: string): Step {
       return reorder(s, 1);
     case "K":
       return reorder(s, -1);
+
+    case "c":
+      return recolour(s);
 
     case "L":
       // Switching live on applies at once, so the screen and the config agree.

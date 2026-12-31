@@ -53,6 +53,13 @@ export function paint(name: ColorName, text: string): string {
   return color(name) + text + RESET;
 }
 
+/** A shader's own colour. Where the terminal cannot show it, the name still says it. */
+export function paintHex(hex: string, text: string): string {
+  if (depth !== "truecolor") return paint("accent", text);
+  const [r, g, b] = [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16));
+  return fgRGB(r!, g!, b!) + text + RESET;
+}
+
 export function bold(text: string): string {
   return depth === "none" ? text : BOLD + text + RESET;
 }

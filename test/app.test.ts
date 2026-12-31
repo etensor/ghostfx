@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 
+import { COLOUR_NAMES } from "../src/colours";
 import type { Shader } from "../src/shaders";
 import type { AppState } from "../src/ui/render";
 import { handleKey } from "../src/ui/app";
@@ -382,3 +383,52 @@ test("ctrl-c quits from every mode, prompts included", () => {
 test("a name of only spaces is not a name", () => {
   expect(press(stateWith(), "s", "space", "space", "enter").effect).toBeNull();
 });
+
+const GLOW: Shader = { ...shader("glow"), takesColour: true };
+const glow = (colour: string) => `shaders/ghostty/glow@${colour}.glsl`;
+const withGlow = (over: Partial<AppState> = {}) => stateWith({ shaders: [...SHADERS, GLOW], cursor: 6, ...over });
+
+test("c cycles the colour in place, applies it, and comes back to none", () => {
+  let s = withGlow({ stack: [rel(2), GLOW.relPath, rel(0)] });
+  const seen: string[] = [];
+  do {
+    const next = handleKey(s, "c");
+    expect(next.effect).toEqual({ kind: "apply" });
+    s = next.state;
+    expect([s.stack[0], s.stack[2]]).toEqual([rel(2), rel(0)]);
+    seen.push(s.stack[1]!);
+  } while (s.stack[1] !== GLOW.relPath && seen.length < 50);
+  expect(seen[0]).toBe(glow("yellow"));
+  expect(seen).toHaveLength(COLOUR_NAMES.length + 1);
+});
+
+test("c leaves a hex colour for the start of the cycle", () => {
+  expect(handleKey(withGlow({ stack: [glow("ff8800")] }), "c").state.stack).toEqual([GLOW.relPath]);
+});
+
+test("c skips colours already in the stack and files of yours with the name", () => {
+  const shaders = [...SHADERS, GLOW, shader("glow@amber")];
+  const s = withGlow({ shaders, stack: [GLOW.relPath, glow("yellow")] });
+  expect(handleKey(s, "c").state.stack).toEqual([glow("green"), glow("yellow")]);
+});
+
+test("c explains itself on a shader without a colour, or not in the stack", () => {
+  const plain = handleKey(stateWith({ stack: [rel(0)] }), "c");
+  expect(plain.state.message).toMatch(/does not take a colour/);
+  expect(plain.effect).toBeNull();
+  const off = handleKey(withGlow(), "c");
+  expect(off.state.message).toMatch(/space first/);
+  expect(off.state.stack).toEqual([]);
+});
+
+test("a coloured shader is moved and removed from its own row", () => {
+  const s = withGlow({ stack: [glow("green"), rel(0)] });
+  expect(handleKey(s, "J").state.stack).toEqual([rel(0), glow("green")]);
+  expect(handleKey(s, "space").state.stack).toEqual([rel(0)]);
+});
+
+test("a preset in a colour is not missing when its shader is there", () => {
+  const presets = [{ name: "x", paths: [glow("green")] }];
+  expect(handleKey(withGlow({ presets }), "1").state.message).toBe('loaded "x"');
+});
+

@@ -120,3 +120,4 @@ test("edits carry through entries and keys they do not understand", async () => 
 test("deleting a name that is not there says so", async () => {
   expect(deletePreset(await tmp(), "ghost")).rejects.toThrow(/no preset named "ghost"/);
 });
+

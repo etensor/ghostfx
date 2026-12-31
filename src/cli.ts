@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 import {
   backupConfig,
@@ -11,14 +11,22 @@ import {
   writeConfigAtomic,
 } from "./config";
 import { SUGGESTED, addCollection, parseRepo } from "./collections";
+import { COLOUR_NAMES, makeVariants, refreshVariants } from "./colours";
 import { ghosttyVersion, launchThrowaway, reloadConfig, spawnReal } from "./ghostty";
-import { listShaders, missingShader, type Shader } from "./shaders";
+import {
+  listShaders,
+  missingShader,
+  resolveNames,
+  shaderFor,
+  stackIndex,
+  type Shader,
+} from "./shaders";
 import {
   deletePreset,
   listPresets,
   loadPresets,
-  presetNames,
   renamePreset,
+  samePaths,
   savePreset,
 } from "./presets";
 import { handleKey } from "./ui/app";
@@ -47,10 +55,11 @@ interface Options {
     | "help"
     | "version"
     | "preset"
+    | "set"
     | "savePreset"
     | "deletePreset"
     | "renamePreset";
-  /** Names given to --add and the preset commands, in order. */
+  /** Names given to --add, --set and the preset commands, in order. */
   names: string[];
 }
 
@@ -58,6 +67,7 @@ const HELP = `ghostfx — compose Ghostty's stacked GLSL shaders
 
   ghostfx                 open the stack editor
   ghostfx --list          print the current stack, shaders and presets
+  ghostfx --set NAME[@COLOUR]...     replace the stack, in this order, and exit
   ghostfx --add OWNER/REPO           download a shader collection, or update it
   ghostfx --add           suggest some collections
   ghostfx --preset NAME   apply a saved preset and exit
@@ -73,6 +83,10 @@ const HELP = `ghostfx — compose Ghostty's stacked GLSL shaders
   --state DIR      backup dir    (default ~/.local/state/ghostfx)
   --no-live        start with live mode off
   --help, --version
+
+Shaders with an ACCENT setting take a colour, as in cursor_lambda@green. Colours are
+${COLOUR_NAMES.join(", ")}, or six hex digits
+like ff8800. \`cursor\` follows your theme's cursor.
 
 Shaders are applied in order: the first line receives the raw terminal and each
 one after it receives the previous shader's output. The last line is therefore
@@ -109,6 +123,12 @@ function parseArgs(argv: string[]): Options | { error: string } {
         case "--add":
           opts.command = "add";
           opts.names = argv[i + 1] && !argv[i + 1]!.startsWith("--") ? [next()] : [];
+          break;
+        case "--set":
+          opts.command = "set";
+          opts.names = [];
+          while (argv[i + 1] !== undefined && !argv[i + 1]!.startsWith("--")) opts.names.push(next());
+          if (opts.names.length === 0) throw new Error("--set needs shader names (--clear empties the stack)");
           break;
         case "--clear": opts.command = "clear"; break;
         case "--revert": opts.command = "revert"; break;
@@ -160,6 +180,8 @@ function makeApplier(opts: Options) {
 
   return async function apply(stack: string[]): Promise<boolean> {
     const original = await readConfig(opts.configPath);
+    // Before the config names them, so a colour that cannot be made changes nothing.
+    await makeVariants(stack, dirname(opts.configPath), opts.shaderDir);
     const next = spliceShaderLines(original, stack);
     // Re-applying the same stack must not back up: ten of those would push every
     // useful backup out of the pool.
@@ -184,10 +206,9 @@ async function loadShaders(opts: Options, stack: string[]): Promise<Shader[]> {
   const configDir = dirname(opts.configPath);
 
   const found = await listShaders(opts.shaderDir, configDir);
-  const known = new Set(found.map((s) => s.relPath));
   // A path in the config with no file behind it still gets a row, so a broken
   // stack always has a visible cause instead of silently rendering nothing.
-  const ghosts = stack.filter((p) => !known.has(p)).map((p) => missingShader(p, configDir));
+  const ghosts = stack.filter((p) => !shaderFor(found, p)).map((p) => missingShader(p, configDir));
   return [...found, ...ghosts];
 }
 
@@ -206,6 +227,7 @@ async function runAdd(opts: Options): Promise<void> {
     die(err.message),
   );
   if (result.total === 0) die(`${repo} has no Ghostty shaders in it`);
+  await refreshVariants(opts.shaderDir);
 
   if (result.stale) process.stderr.write(`ghostfx: could not update ${repo}, using the copy already here\n`);
   process.stdout.write(`${repo}: ${result.total} shaders, ${result.linked.length} new\n`);
@@ -233,7 +255,7 @@ async function runList(opts: Options): Promise<void> {
 
   process.stdout.write("available:\n");
   for (const shader of shaders) {
-    const position = stack.indexOf(shader.relPath);
+    const position = stackIndex(shaders, stack, shader);
     const mark = position === -1 ? " " : String(position + 1);
     // The relative path is what goes in the config, so print it rather than
     // making the reader reconstruct it from the name.
@@ -250,10 +272,10 @@ async function runList(opts: Options): Promise<void> {
 }
 
 async function runPreset(opts: Options, name: string): Promise<void> {
-  const presets = await loadPresets(opts.presetsPath);
-  const stack = Object.hasOwn(presets.presets, name) ? presets.presets[name] : undefined;
+  const presets = listPresets(await loadPresets(opts.presetsPath));
+  const stack = presets.find((p) => p.name === name)?.paths;
   if (!stack) {
-    const known = presetNames(presets);
+    const known = presets.map((p) => p.name);
     die(
       `no preset named "${name}"` +
         (known.length > 0 ? `\n  known presets: ${known.join(", ")}` : "\n  no presets saved yet"),
@@ -264,6 +286,15 @@ async function runPreset(opts: Options, name: string): Promise<void> {
     `applied "${name}" (${stack.length} shader${stack.length === 1 ? "" : "s"})` +
       (reloaded ? "\n" : " — reload ghostty to see it (ctrl+shift+r)\n"),
   );
+}
+
+async function runSet(opts: Options): Promise<void> {
+  // Every name is checked before anything is written.
+  const stack = resolveNames(await loadShaders(opts, []), opts.names);
+  const reloaded = await makeApplier(opts)(stack);
+  process.stdout.write("stack:\n");
+  stack.forEach((p, i) => process.stdout.write(`  ${i + 1}. ${p}\n`));
+  process.stdout.write(reloaded ? "reloaded ghostty\n" : "reload ghostty to see it (ctrl+shift+r)\n");
 }
 
 async function runRevert(opts: Options): Promise<void> {
@@ -281,6 +312,8 @@ async function runTui(opts: Options): Promise<void> {
   const apply = makeApplier(opts);
   const stack = readShaderPaths(await readConfig(opts.configPath));
   const presets = listPresets(await loadPresets(opts.presetsPath));
+  // Brings coloured shaders up to date. One that cannot be made shows up as missing.
+  await makeVariants(stack, dirname(opts.configPath), opts.shaderDir).catch(() => {});
   const { width, height } = size();
 
   let state: AppState = {
@@ -297,7 +330,7 @@ async function runTui(opts: Options): Promise<void> {
     presets,
     presetCursor: 0,
     // Recognise a look applied earlier, so it can be edited without reloading it.
-    active: presets.find((p) => p.paths.join("\n") === stack.join("\n"))?.name ?? null,
+    active: presets.find((p) => samePaths(p.paths, stack))?.name ?? null,
     width,
     height,
     version: await ghosttyVersion(),
@@ -330,8 +363,9 @@ async function runTui(opts: Options): Promise<void> {
   const effects: Record<string, () => void | Promise<void>> = {
     apply: scheduleApply,
     throwaway: async () => {
-      const byPath = new Map(state.shaders.map((s) => [s.relPath, s.absPath]));
-      const paths = state.stack.map((p) => byPath.get(p)).filter((p): p is string => Boolean(p));
+      const configDir = dirname(opts.configPath);
+      await makeVariants(state.stack, configDir, opts.shaderDir);
+      const paths = state.stack.map((p) => resolve(configDir, p));
       await launchThrowaway(spawnReal, paths, join(import.meta.dir, "demo.ts"));
       setMessage("opened a preview window — your config was not touched");
     },
@@ -373,6 +407,8 @@ async function runTui(opts: Options): Promise<void> {
     if (effect) {
       switch (effect.kind) {
         case "savePreset":
+          // A preset should only name files that are there.
+          await makeVariants(state.stack, dirname(opts.configPath), opts.shaderDir);
           await savePreset(opts.presetsPath, effect.name, state.stack);
           await presetsChanged(effect.name, effect.name, `saved preset "${effect.name}"`);
           break;
@@ -395,8 +431,7 @@ async function runTui(opts: Options): Promise<void> {
 
     // A preset can name a shader that is not on disk. Give it a row, so the
     // broken stack has a visible cause and can be unticked.
-    const known = new Set(state.shaders.map((s) => s.relPath));
-    if (state.stack.some((p) => !known.has(p))) {
+    if (state.stack.some((p) => !shaderFor(state.shaders, p))) {
       state = { ...state, shaders: await loadShaders(opts, state.stack) };
     }
 
@@ -430,6 +465,9 @@ try {
   switch (opts.command) {
     case "preset":
       await runPreset(opts, name);
+      break;
+    case "set":
+      await runSet(opts);
       break;
     case "savePreset": {
       if (!name.trim()) die("a preset needs a name");

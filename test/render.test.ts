@@ -257,3 +257,29 @@ test("the manager fits any window and keeps a long list's selection in view", ()
 test("the save prompt offers the loaded preset's name", () => {
   expect(frame({ mode: "save", presets: PRESETS, active: "calm" })).toMatch(/calm — enter updates it/);
 });
+
+const GLOW: Shader = { ...shader("glow"), takesColour: true };
+
+test("a coloured shader reads as one row with its colour beside the name", () => {
+  const over = { shaders: [...SHADERS, GLOW], stack: [SHADERS[0]!.relPath, "shaders/ghostty/glow@green.glsl"] };
+  const out = frame(over);
+  expect(out).toMatch(/● glow @green +② cursor/);
+  expect(out).toContain("custom-shader = shaders/ghostty/glow@green.glsl");
+  expect(out).not.toContain("missing");
+  const columns = out.split("\n").filter((l) => /[①②]/.test(l)).map((l) => l.search(/[①②]/));
+  expect(columns[0]).toBe(columns[1]!);
+});
+
+test("the colour stays readable next to a name that has to be cut", () => {
+  const long: Shader = { ...shader("a_shader_with_quite_a_long_name_here"), takesColour: true };
+  const stack = [long.relPath.replace(".glsl", "@purple.glsl")];
+  expect(frame({ shaders: [long], stack, width: 56 })).toMatch(/a_shader_w.*… @purple ①/);
+});
+
+test("the colour key is offered only on a shader that takes one, and fits", () => {
+  const offered = frame({ shaders: [GLOW], width: 80 });
+  expect(offered).toMatch(/c colour.*q quit$/);
+  expect(frame()).not.toContain("c colour");
+  expect(frame({ mode: "help" })).toMatch(/next colour/);
+});
+

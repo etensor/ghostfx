@@ -52,6 +52,9 @@ export function listPresets(pf: PresetFile): Preset[] {
   return presetNames(pf).map((name) => ({ name, paths: pf.presets[name]! }));
 }
 
+export const samePaths = (a: string[], b: string[]): boolean =>
+  a.length === b.length && a.every((path, i) => path === b[i]);
+
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 
