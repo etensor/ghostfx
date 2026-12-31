@@ -73,6 +73,22 @@ They take their colours from your theme, draw only on empty background, and dim 
 Each has its knobs at the top of the file, `STRENGTH` first. At 1080p on an Intel HD 530 they
 cost 5 to 11 ms a frame, so run one at a time on integrated graphics.
 
+## The three cursor effects
+
+Each one draws a different part of a jump, so they work alone or stacked.
+
+![The three cursor shaders alone, and stacked together](docs/cursors.png)
+
+| Shader | The part it draws | What typing does |
+|---|---|---|
+| `cursor_rain` | the wake: cells along the path turn to glyphs, and code drips from them | sheds a glyph or two |
+| `cursor_circuit` | the route: a circuit-board track with 45° bends, and a pulse running down it | nothing |
+| `cursor_lock` | the arrival: brackets swing in and snap shut around the cursor | a small nudge |
+
+They use your theme's green and your cursor's colour, on dark and light themes. For all three,
+tick them in that order and put any screen effect last. At 1080p on the same HD 530 each costs
+1 to 3 ms a frame while it plays, about 7.5 ms for the stack, and under 1 ms each the rest of the time.
+
 ghostfx picks up any `.glsl` file in `~/.config/ghostty/shaders/ghostty/`. Two good places to find more:
 [sahaj-b/ghostty-cursor-shaders](https://github.com/sahaj-b/ghostty-cursor-shaders) for cursor effects and
 [m-ahdal/ghostty-shaders](https://github.com/m-ahdal/ghostty-shaders) for screen effects.
