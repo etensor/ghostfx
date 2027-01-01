@@ -32,6 +32,7 @@ import { draw, enterAlt, exitAlt, onKey, onResize, size } from "./ui/term";
 const VERSION = "0.1.0";
 const KEEP_BACKUPS = 10;
 const APPLY_DEBOUNCE_MS = 200;
+const REDRAW_AFTER_RELOAD_MS = 250;
 
 const XDG_CONFIG = process.env["XDG_CONFIG_HOME"] ?? join(homedir(), ".config");
 /** Ghostty used to call its config `config`, and still reads it. Most people have that one. */
@@ -413,7 +414,10 @@ async function runTui(opts: Options): Promise<void> {
       const target = [...state.stack];
       apply(target)
         .then((reloaded) => {
-          if (!reloaded) setMessage("config written — reload ghostty with ctrl+shift+r");
+          if (!reloaded) return setMessage("config written — reload ghostty with ctrl+shift+r");
+          // Ghostty hands a shader the theme's colours on the next redraw. Without
+          // one, the first shader of a session stays black until a key is pressed.
+          setTimeout(() => quit || paint(), REDRAW_AFTER_RELOAD_MS);
         })
         .catch((err: Error) => setMessage(`could not write config: ${err.message}`));
     }, APPLY_DEBOUNCE_MS);
