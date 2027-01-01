@@ -1,51 +1,19 @@
 # ghostfx
 
-**Mix shaders for your [Ghostty](https://ghostty.org) terminal like you'd build a playlist.**
+**Your terminal has a GPU behind it. Use it.**
 
-![Four shaders behind real code: a Julia set, a hydrogen atom, a Sierpinski zoom and the three-body problem](docs/backdrops.jpg)
+![ghostfx running in Ghostty: searching for a shader, switching it on, then flicking through three saved looks while the terminal changes behind the list](docs/demo.webp)
 
-Ghostty can run several shaders at once, each one drawing on top of the last. It looks
-fantastic and it's a pain to set up: you edit a config file by hand, guess which of twenty
-`.glsl` files does what, get the order wrong, reload, repeat. So you pick one look and
-never touch it again.
+That is a real terminal. Three suns in orbit, a hydrogen atom, an endless fractal through a CRT,
+then liquid, all running live behind the text. Each saved look is one key press away.
 
-ghostfx turns that into a list. Tick what you want, in the order you want it, and watch
-your terminal change while you do it.
+[Ghostty](https://ghostty.org) can stack shaders, each one drawing over the last. Doing it by hand
+means editing a config file, guessing the order, reloading and starting again. **ghostfx makes it a
+playlist:** tick what you want, in the order you want it, and your terminal changes while you watch.
 
-```
- ghostfx · ghostty 1.4.0                                              LIVE
+## Get it
 
-  SHADERS   / search                       ▾a-z   cursor   screen   19 found
-   ○ bloom                             screen
- ▸ ● crt                            ①  screen
-   ○ cursor_blaze                      cursor
-   ○ cursor_lighting                   broken
-   ● cursor_warp                    ②  cursor
-   ○ inside-the-matrix                 screen
-
-  crt.glsl · 9.0 KB · screen effect
-
-  custom-shader = shaders/ghostty/crt.glsl
-  custom-shader = shaders/ghostty/cursor_warp.glsl
-
-  ↑ screen effects usually go last
-  2 passes · presets: 1 focus 2 showoff
-
-  space toggle · J/K order · w window · s save · p presets · ? help · q quit
-```
-
-- **The order you tick is the order they run.** The numbers show it as you go.
-- **Find it fast.** Press `/` and type, or click a `cursor` or `screen` tag to list that kind first.
-- **Live mode** applies every change right away. Or press `w` to try a mix in a throwaway
-  window first.
-- **Presets** for the moods you come back to: `ghostfx --preset focus`.
-- **It respects your config.** Only the shader lines change; comments, spacing and
-  everything else stay exactly as you left them, with backups in case.
-- **It spots broken shaders** before one bad download takes all the others down.
-
-## Try it
-
-You need Ghostty and [Bun](https://bun.sh). There are no other dependencies and no build step.
+You need Ghostty and [Bun](https://bun.sh). No other dependencies, no build step.
 
 ```bash
 git clone https://github.com/etensor/ghostfx
@@ -53,11 +21,25 @@ cd ghostfx && ./install.sh
 ghostfx
 ```
 
-Press `space` to pick shaders, `L` for live mode and `?` for help. If you regret everything,
-`ghostfx --revert` brings back your previous config.
+Press `/` to find a shader and `enter` to switch it on. It comes with the
+[gtty-shaders](https://github.com/etensor/gtty-shaders) collection: nineteen cursor effects and
+living backdrops, ready to stack.
 
-Reloading on its own works on Linux. On macOS the config is written the same way, but you
-reload it yourself with `cmd+shift+,`.
+Changes show up on their own on Linux. On macOS, reload with `cmd+shift+,`.
+
+## What it can do
+
+- **Live.** Every tick, reorder and colour lands in the terminal you are looking at.
+- **Stack anything.** A fractal, then a glowing cursor, then a CRT on top. The numbers show the order.
+- **Find it fast.** `/` searches as you type. Click a `cursor` or `screen` tag to list that kind first.
+- **Any colour.** Press `c`, or ask for `cursor_lambda@green` or `cursor_lambda@ff8800`.
+- **Whole looks on one key.** Save a stack as a preset, and `1` to `9` bring your looks back.
+- **Made for scripts and agents.** Tell Claude *"pimp my terminal"* and watch it happen.
+- **More shaders, one command.** `ghostfx --add OWNER/REPO` installs any GitHub repo that has them.
+
+**And it is careful with your config.** It only ever changes the shader lines, it keeps backups, and
+it refuses files that are clearly broken, since one bad shader takes down the rest. If you regret
+everything, `ghostfx --revert` brings back your previous config.
 
 ## Ask your agent
 
