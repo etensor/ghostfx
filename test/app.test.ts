@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 
 import { COLOUR_NAMES } from "../src/colours";
 import type { Shader } from "../src/shaders";
-import type { AppState } from "../src/ui/render";
+import { type AppState, listed, render } from "../src/ui/render";
 import { handleKey } from "../src/ui/app";
 
 const shader = (name: string, klass: Shader["klass"] = "cursor"): Shader => ({
@@ -32,6 +32,7 @@ const base: AppState = {
   scroll: 0,
   live: true,
   mode: "list",
+  first: null,
   input: "",
   message: null,
   home: "list",
@@ -443,4 +444,133 @@ test("Afterglow's looks can be loaded and copied but not changed", () => {
   expect(handleKey(inPresets({ presets }), "enter").state.stack).toEqual([rel(0)]);
   const copy = press(inPresets({ presets }), "e", "s", "enter");
   expect(copy.effect).toEqual({ kind: "savePreset", name: "daily" });
+});
+
+const names = (s: AppState) => listed(s).map((x) => x.name);
+const after = (s: AppState, ...keys: string[]) => keys.reduce((at, key) => handleKey(at, key).state, s);
+
+/** Clicks the nth place `text` shows up on screen, so these fail if the layout and the clicks disagree. */
+function clickOn(s: AppState, text: string, line = text) {
+  const rows = render(s).replace(/\x1b\[[0-9;]*[A-Za-z]/g, "").split("\n");
+  const y = rows.findIndex((row) => row.includes(line));
+  const x = rows[y]!.lastIndexOf(text);
+  expect(x).toBeGreaterThan(-1);
+  return handleKey(s, `click ${x} ${y}`);
+}
+
+test("/ filters the list as you type, and letters are typing", () => {
+  const s = after(stateWith(), "/", "c", "r", "t");
+  expect(names(s)).toEqual(["crt"]);
+  expect(s.stack).toEqual([]);
+});
+
+test("search ignores case and separators, and takes words in any order", () => {
+  expect(names(after(stateWith(), "/", ..."Blaze", "space", ..."cursor"))).toEqual(["cursor_blaze"]);
+  expect(names(after(stateWith(), "/", ..."cursor-w"))).toEqual(["cursor_warp"]);
+});
+
+test("descriptions are searched only when no name fits", () => {
+  const shaders = [{ ...shader("tunnel"), about: "Depth lines, like rain." }, shader("rain")];
+  expect(names(after(stateWith({ shaders }), "/", ..."rain"))).toEqual(["rain"]);
+  expect(names(after(stateWith({ shaders }), "/", ..."depth"))).toEqual(["tunnel"]);
+});
+
+test("enter in search toggles the match, and escape returns to it in the full list", () => {
+  const found = after(stateWith(), "/", ..."vhs");
+  const ticked = handleKey(found, "enter");
+  expect(ticked.state.stack).toEqual([rel(3)]);
+  expect(ticked.effect).toEqual({ kind: "apply" });
+
+  const back = handleKey(ticked.state, "escape");
+  expect(back.effect).toBeNull();
+  expect(back.state.mode).toBe("list");
+  expect(names(back.state)).toHaveLength(SHADERS.length);
+  expect(listed(back.state)[back.state.cursor]!.name).toBe("vhs");
+});
+
+test("a search with no match toggles nothing and can be left", () => {
+  const s = after(stateWith(), "/", ..."zzz");
+  expect(render(s)).toContain('Nothing matches "zzz"');
+  expect(handleKey(s, "enter").state.stack).toEqual([]);
+  expect(after(s, "down", "escape").cursor).toBe(0);
+});
+
+test("t lists cursor effects first, then screen effects first, then a-z again", () => {
+  const cursor = after(stateWith({ cursor: 3 }), "t");
+  expect(names(cursor)).toEqual(["cursor_warp", "cursor_blaze", "crt", "vhs", "cursor_lighting", "deleted"]);
+  expect(cursor.cursor).toBe(0);
+  const screen = after(cursor, "t");
+  expect(names(screen)).toEqual(["crt", "vhs", "cursor_warp", "cursor_blaze", "cursor_lighting", "deleted"]);
+  expect(names(after(screen, "t"))).toEqual(SHADERS.map((x) => x.name));
+});
+
+test("keys act on the shader shown, not on its alphabetical place", () => {
+  const s = after(stateWith(), "t", "t", "space");
+  expect(s.stack).toEqual([rel(2)]);
+});
+
+test("sorting does not touch the stack", () => {
+  const s = handleKey(stateWith({ stack: [rel(2), rel(0)] }), "t");
+  expect(s.state.stack).toEqual([rel(2), rel(0)]);
+  expect(s.effect).toBeNull();
+});
+
+test("clicking a tag in a row lists that kind first, and again goes back", () => {
+  const s = clickOn(stateWith(), "screen", "vhs").state;
+  expect(names(s)[0]).toBe("crt");
+  expect(clickOn(s, "screen", "vhs").state.first).toBeNull();
+});
+
+test("the sort labels and the search bar can be clicked at any width", () => {
+  for (const width of [56, 84, 200]) {
+    const s = stateWith({ width });
+    expect(clickOn(s, "screen", "a-z").state.first).toBe("screen");
+    expect(clickOn(s, "cursor", "a-z").state.first).toBe("cursor");
+    expect(clickOn({ ...s, first: "screen" }, "a-z").state.first).toBeNull();
+    expect(clickOn(s, "search").state.mode).toBe("search");
+  }
+});
+
+test("clicking a circle toggles, and clicking a name only selects", () => {
+  const ticked = clickOn(stateWith(), "○", "cursor_blaze");
+  expect(ticked.state.stack).toEqual([rel(1)]);
+  expect(ticked.effect).toEqual({ kind: "apply" });
+
+  const picked = clickOn(stateWith(), "crt");
+  expect(picked.state.cursor).toBe(2);
+  expect(picked.state.stack).toEqual([]);
+});
+
+test("clicks land on the right row when the list is scrolled", () => {
+  const many = Array.from({ length: 40 }, (_, i) => shader(`s${i}.`));
+  const s = stateWith({ shaders: many, cursor: 30, scroll: 20 });
+  expect(clickOn(s, "s25.").state.cursor).toBe(25);
+});
+
+test("clicks outside the list do nothing", () => {
+  for (const [x, y] of [[3, 0], [3, 20], [3, 99]]) {
+    expect(handleKey(stateWith(), `click ${x} ${y}`).state).toEqual(stateWith());
+  }
+});
+
+test("the mouse never answers a question or closes a screen", () => {
+  const confirm = { question: "delete?", effect: { kind: "deletePreset", name: "focus" } as const };
+  for (const over of [{ mode: "confirm", confirm }, { mode: "help" }, { mode: "save" }] as const) {
+    const s = stateWith(over);
+    for (const key of ["click 3 4", "wheel-up", "wheel-down", "mouse"]) {
+      expect(handleKey(s, key)).toEqual({ state: s, effect: null });
+    }
+  }
+});
+
+test("the wheel moves the selection", () => {
+  expect(after(stateWith(), "wheel-down", "wheel-down", "wheel-up").cursor).toBe(1);
+});
+
+test("searching never changes the height of the screen", () => {
+  const lines = (s: AppState) => render(s).split("\n").length;
+  const shaders = Array.from({ length: 40 }, (_, i) => shader(`s${i}`));
+  const s = stateWith({ shaders });
+  expect(lines(after(s, "/", ..."s39"))).toBe(lines(s));
+  expect(lines(after(s, "/", ..."none"))).toBe(lines(s));
 });

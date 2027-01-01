@@ -381,6 +381,7 @@ async function runTui(opts: Options): Promise<void> {
     scroll: 0,
     live: opts.live,
     mode: "list",
+    first: null,
     input: "",
     message: null,
     home: "list",

@@ -4,13 +4,19 @@ import { type Shader, type ShaderClass, shaderFor, stackIndex } from "../shaders
 import type { Effect } from "./app";
 import { bold, dim, paint, paintHex, RESET, REVERSE } from "./theme";
 
+export type SortKind = "cursor" | "screen";
+
 export interface AppState {
   shaders: Shader[];
   stack: string[];
+  /** Index into listed(), which is what is on screen, not into shaders. */
   cursor: number;
   scroll: number;
   live: boolean;
-  mode: "list" | "presets" | "help" | "save" | "rename" | "confirm";
+  /** In "search", `input` is what the list is filtered by. */
+  mode: "list" | "search" | "presets" | "help" | "save" | "rename" | "confirm";
+  /** The kind of shader listed first. Null is alphabetical. */
+  first: SortKind | null;
   /** The screen a prompt was opened from, and returns to. */
   home: "list" | "presets";
   /** What a confirm prompt is asking, and what happens on yes. */
@@ -35,6 +41,31 @@ const MAX_PREVIEW_ROWS = 5;
 /** The preview gives way before the list does, so a short window can still browse. */
 const MIN_LIST_ROWS = 4;
 const MAX_NAME_WIDTH = 30;
+
+const plain = (text: string) => text.toLowerCase().replace(/[\s_-]+/g, " ").trim();
+
+/** Every word, in any order, and "cursor blaze" finds cursor_blaze. */
+function search(shaders: Shader[], query: string): Shader[] {
+  const words = plain(query).split(" ");
+  const having = (text: (s: Shader) => string) =>
+    shaders.filter((s) => words.every((word) => plain(text(s)).includes(word)));
+  const named = having((s) => s.name);
+  // What a shader says about itself only counts when no name fits.
+  return named.length > 0 ? named : having((s) => `${s.name} ${s.about ?? ""}`);
+}
+
+/** The shaders on screen: filtered while searching, with the chosen kind first. */
+export function listed(s: AppState): Shader[] {
+  const found = s.mode === "search" ? search(s.shaders, s.input) : s.shaders;
+  if (!s.first) return found;
+  const rank = ({ klass }: Shader) =>
+    klass === s.first ? 0 : klass === "cursor" || klass === "screen" ? 1 : 2;
+  return found.toSorted((a, b) => rank(a) - rank(b));
+}
+
+export function selectedShader(s: AppState): Shader | undefined {
+  return listed(s)[s.cursor];
+}
 
 /** The preset being worked on, if it still exists. */
 export function activePreset(s: AppState): Preset | null {
@@ -132,6 +163,13 @@ function paintColour(colour: string, text: string): string {
   return hex === null ? paint("accent", text) : paintHex(hex, text);
 }
 
+/**
+ * Capped rather than stretched to the full width: on a wide terminal a
+ * full-width name column leaves the order badge marooned far from its name,
+ * and the badge is the thing you are reading.
+ */
+const listNameWidth = (width: number) => Math.min(MAX_NAME_WIDTH, Math.max(8, width - 17));
+
 function listRows(s: AppState): string[] {
   if (s.shaders.length === 0) {
     return [
@@ -142,15 +180,18 @@ function listRows(s: AppState): string[] {
     ];
   }
 
+  const shaders = listed(s);
   const rows = visibleRows(s.height, s.stack.length);
-  const scroll = fitScroll(s.scroll, s.cursor, rows, s.shaders.length);
-  // Capped rather than stretched to the full width: on a wide terminal a
-  // full-width name column leaves the order badge marooned far from its name,
-  // and the badge is the thing you are reading.
-  const nameWidth = Math.min(MAX_NAME_WIDTH, Math.max(8, s.width - 17));
-  const slice = s.shaders.slice(scroll, scroll + rows);
+  // Padded while searching, so the rows below stay put as the list shrinks.
+  const padded = (lines: string[]) =>
+    s.mode === "search" ? [...lines, ...Array(Math.max(0, rows - lines.length)).fill("")] : lines;
+  if (shaders.length === 0) return padded([`  ${paint("dim", `Nothing matches "${s.input}".`)}`]);
 
-  return slice.map((shader, i) => {
+  const scroll = fitScroll(s.scroll, s.cursor, rows, shaders.length);
+  const nameWidth = listNameWidth(s.width);
+  const slice = shaders.slice(scroll, scroll + rows);
+
+  return padded(slice.map((shader, i) => {
     const index = scroll + i;
     const position = stackIndex(s.shaders, s.stack, shader) + 1;
     const selected = index === s.cursor;
@@ -169,8 +210,9 @@ function listRows(s: AppState): string[] {
     const pos = inStack ? paint("accent", badge(position)) : " ";
     const klass = paint(CLASS_COLOR[shader.klass], fit(shader.klass, 7));
 
+    // rowPart() knows these columns too.
     return ` ${sel} ${mark} ${label} ${pos} ${klass}`;
-  });
+  }));
 }
 
 function previewRows(s: AppState, stack: string[]): string[] {
@@ -270,6 +312,9 @@ function footer(s: AppState): string {
     const ghost = s.input === "" && target ? dim(` ${target.name} — enter updates it, or type a new name`) : "";
     return `  ${bold("save preset:")} ${paint("text", s.input)}${block}${ghost}`;
   }
+  if (s.mode === "search") {
+    return `  ${dim("type to filter · ↑ ↓ move · enter toggle · esc back to the full list")}`;
+  }
   if (s.mode === "rename") return `  ${bold("rename to:")} ${paint("text", s.input)}${block}`;
   if (s.mode === "confirm" && s.confirm) {
     return `  ${paint("accent", s.confirm.question)} ${bold("y")}${dim("/n")}`;
@@ -278,14 +323,14 @@ function footer(s: AppState): string {
     return `  ${dim("enter load · e edit · u update · r rename · d delete · esc back")}`;
   }
   // Only offered where it does something, in the place of the longest hint.
-  if (s.shaders[s.cursor]?.takesColour) {
+  if (selectedShader(s)?.takesColour) {
     return `  ${dim("space toggle · c colour · J/K order · s save · p presets · ? help · q quit")}`;
   }
   return `  ${dim("space toggle · J/K order · w window · s save · p presets · ? help · q quit")}`;
 }
 
 function selectedDetail(s: AppState): string {
-  const shader = s.shaders[s.cursor];
+  const shader = selectedShader(s);
   if (!shader) return "";
   const kb = shader.size > 0 ? `${(shader.size / 1024).toFixed(1)} KB` : "file not found";
   const note =
@@ -303,6 +348,8 @@ function helpRows(): string[] {
     "",
     `  ${paint("accent", "↑ ↓ / k j")}   move the selection`,
     `  ${paint("accent", "space")}       toggle — appends to the end of the stack, or removes`,
+    `  ${paint("accent", "/")}           search by name; enter toggles, esc goes back`,
+    `  ${paint("accent", "t")}           cursor effects first, then screen effects first, then a-z`,
     `  ${paint("accent", "K / J")}       move the selected entry earlier / later in the stack`,
     `  ${paint("accent", "c")}           next colour, for a shader in the stack that takes one`,
     `  ${paint("accent", "L")}           live mode: write and reload on every change`,
@@ -315,6 +362,7 @@ function helpRows(): string[] {
     `  ${paint("accent", "r")}           re-read the shader directory`,
     `  ${paint("accent", "q / esc")}     quit`,
     "",
+    `  ${dim("Click a cursor or screen tag to list that kind first, or a circle to toggle it.")}`,
     `  ${dim("Shaders chain in order: the first is innermost, the last is outermost.")}`,
     `  ${dim("A throwaway window is a separate ghostty process with its own tabs.")}`,
   ];
@@ -323,6 +371,67 @@ function helpRows(): string[] {
 function titleRow(s: AppState, title: string, count: string): string {
   const gap = Math.max(1, s.width - title.length - count.length - 4);
   return `  ${dim(title)}${" ".repeat(gap)}${dim(count)}`;
+}
+
+const SORTS: { label: string; first: SortKind | null }[] = [
+  { label: "a-z", first: null },
+  { label: "cursor", first: "cursor" },
+  { label: "screen", first: "screen" },
+];
+
+const foundCount = (s: AppState) =>
+  s.mode === "search" ? `${listed(s).length} of ${s.shaders.length}` : `${s.shaders.length} found`;
+
+/** Where the sort labels begin. Each takes its own length and one more, for the marker. */
+function sortColumn(s: AppState): number {
+  const labels = SORTS.reduce((sum, { label }) => sum + label.length + 2, 0);
+  return s.width - 2 - foundCount(s).length - 2 - labels;
+}
+
+function listTitle(s: AppState): string {
+  const at = sortColumn(s);
+  const room = at - 7;
+  const bar =
+    s.mode === "search"
+      ? `  ${paint("accent", "/")} ${paint("text", s.input.slice(-room))}${REVERSE} ${RESET}`
+      : `  ${dim("SHADERS")}   ${paint("accent", "/")} ${dim("search")}`;
+  const sorts = SORTS.map(({ label, first }) =>
+    first === s.first ? `${paint("accent", `▾${label}`)} ` : ` ${dim(label)} `,
+  ).join("");
+  return `${bar}${" ".repeat(Math.max(1, at - vlen(bar)))}${sorts}  ${dim(foundCount(s))}`;
+}
+
+/** Header, gap and title come before the first shader. */
+const TITLE_ROW = 2;
+const LIST_TOP = 3;
+
+export type Target =
+  | { kind: "search" }
+  | { kind: "sort"; first: SortKind | null }
+  | { kind: "row"; index: number; part: "mark" | "name" | "tag" };
+
+function rowPart(s: AppState, x: number): "mark" | "name" | "tag" {
+  if (x <= 4) return "mark";
+  const tag = 5 + listNameWidth(s.width) + 3;
+  return x >= tag && x < tag + 7 ? "tag" : "name";
+}
+
+/** What a click lands on, on the shader list. Kept beside the layout it has to agree with. */
+export function targetAt(s: AppState, x: number, y: number): Target | null {
+  if (y === TITLE_ROW) {
+    let at = sortColumn(s);
+    if (x < at) return { kind: "search" };
+    for (const { label, first } of SORTS) {
+      at += label.length + 2;
+      if (x < at) return { kind: "sort", first };
+    }
+    return null;
+  }
+  const rows = visibleRows(s.height, s.stack.length);
+  const count = listed(s).length;
+  const index = fitScroll(s.scroll, s.cursor, rows, count) + y - LIST_TOP;
+  if (y < LIST_TOP || y >= LIST_TOP + rows || index >= count) return null;
+  return { kind: "row", index, part: rowPart(s, x) };
 }
 
 export function render(s: AppState): string {
@@ -348,7 +457,7 @@ export function render(s: AppState): string {
       : [
           header(s),
           "",
-          titleRow(s, "SHADERS", `${s.shaders.length} found`),
+          listTitle(s),
           ...listRows(s),
           "",
           selectedDetail(s),

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import { decodeKey, frameBytes, splitKeys } from "../src/ui/term";
+import { decodeKey, frameBytes, keyReader, splitKeys } from "../src/ui/term";
 
 test("a chunk holding several keypresses splits into one key each", () => {
   // stdin delivers batched reads when keys are typed fast, pasted, or piped in.
@@ -66,4 +66,26 @@ test("every line is erased before it is redrawn, so no old text shows through", 
 
 test("a frame that fills the window does not emit the line break that would scroll it", () => {
   expect(frameBytes("one\ntwo", 2)).not.toMatch(/two\r\n/);
+});
+
+test("a left click carries its column and row, counted from 0", () => {
+  expect(decodeKey("\x1b[<0;12;5M")).toBe("click 11 4");
+});
+
+test("the wheel scrolls, and releases and other buttons do nothing", () => {
+  expect(splitKeys("\x1b[<64;3;3M\x1b[<65;3;3M")).toEqual(["wheel-up", "wheel-down"]);
+  expect(splitKeys("\x1b[<0;3;3m\x1b[<2;3;3M")).toEqual(["mouse", "mouse"]);
+});
+
+test("a mouse report cut in two by a read is never taken for typing", () => {
+  // Its tail is digits, and 0 clears the stack.
+  const whole = "\x1b[<0;10;20M";
+  for (let cut = 2; cut < whole.length; cut++) {
+    const read = keyReader();
+    expect([...read(whole.slice(0, cut)), ...read(whole.slice(cut))]).toEqual(["click 9 19"]);
+  }
+});
+
+test("a lone escape is not held back", () => {
+  expect(keyReader()("\x1b")).toEqual(["escape"]);
 });

@@ -28,6 +28,7 @@ const base: AppState = {
   scroll: 0,
   live: true,
   mode: "list",
+  first: null,
   input: "",
   message: null,
   home: "list",

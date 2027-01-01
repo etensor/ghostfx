@@ -15,7 +15,7 @@ your terminal change while you do it.
 ```
  ghostfx · ghostty 1.4.0                                              LIVE
 
-  SHADERS                                                         19 found
+  SHADERS   / search                       ▾a-z   cursor   screen   19 found
    ○ bloom                             screen
  ▸ ● crt                            ①  screen
    ○ cursor_blaze                      cursor
@@ -35,6 +35,7 @@ your terminal change while you do it.
 ```
 
 - **The order you tick is the order they run.** The numbers show it as you go.
+- **Find it fast.** Press `/` and type, or click a `cursor` or `screen` tag to list that kind first.
 - **Live mode** applies every change right away. Or press `w` to try a mix in a throwaway
   window first.
 - **Presets** for the moods you come back to: `ghostfx --preset focus`.
@@ -105,6 +106,8 @@ You can also drop any `.glsl` file into `~/.config/ghostty/shaders/ghostty/` you
 |---|---|
 | `↑` `↓` / `k` `j` | move the selection |
 | `space` / `enter` | toggle — appends to the end of the stack, or removes |
+| `/` | search by name; `enter` toggles, `esc` goes back to the full list |
+| `t` | list cursor effects first, then screen effects first, then a-z |
 | `K` `J` | move the selected entry earlier / later in the stack |
 | `c` | next colour, for a shader in the stack that takes one |
 | `L` | live mode: write and reload on every change |
@@ -117,6 +120,9 @@ You can also drop any `.glsl` file into `~/.config/ghostty/shaders/ghostty/` you
 | `r` | re-read the shader directory |
 | `?` | help |
 | `q` / `esc` | quit |
+
+With the mouse: click a circle to toggle a shader, a name to select it, or a tag to list that kind
+first. To select text, hold `shift` while you drag.
 
 </details>
 
@@ -293,7 +299,7 @@ what it must never touch, and it helped me build it. The other one, made with Co
 [Afterglow](https://github.com/etensor/afterglow). They ended up with quite different
 personalities, so I kept both.
 
-It has 231 tests (`bun test`), many of them there to protect your config file. If something
+It has 251 tests (`bun test`), many of them there to protect your config file. If something
 breaks or you have an idea, [open an issue](https://github.com/etensor/ghostfx/issues).
 
 MIT licensed.

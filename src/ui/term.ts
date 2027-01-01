@@ -9,6 +9,9 @@ const ALT_ON = "\x1b[?1049h";
 const ALT_OFF = "\x1b[?1049l";
 const CURSOR_HIDE = "\x1b[?25l";
 const CURSOR_SHOW = "\x1b[?25h";
+// Presses and the wheel only, with coordinates that survive a window wider than 223 columns.
+const MOUSE_ON = "\x1b[?1000h\x1b[?1006h";
+const MOUSE_OFF = "\x1b[?1006l\x1b[?1000l";
 const CLEAR = "\x1b[2J\x1b[H";
 
 let active = false;
@@ -23,7 +26,7 @@ export function size(): { width: number; height: number } {
 export function enterAlt(): void {
   if (active) return;
   active = true;
-  process.stdout.write(ALT_ON + CURSOR_HIDE + CLEAR);
+  process.stdout.write(ALT_ON + CURSOR_HIDE + MOUSE_ON + CLEAR);
   if (process.stdin.isTTY) process.stdin.setRawMode(true);
   process.stdin.resume();
 
@@ -48,7 +51,7 @@ export function exitAlt(): void {
   active = false;
   if (process.stdin.isTTY) process.stdin.setRawMode(false);
   process.stdin.pause();
-  process.stdout.write(CURSOR_SHOW + ALT_OFF);
+  process.stdout.write(MOUSE_OFF + CURSOR_SHOW + ALT_OFF);
 }
 
 /**
@@ -74,8 +77,19 @@ export function draw(frame: string): void {
 /**
  * Decodes the escape sequences worth distinguishing into stable names, so the
  * reducer never sees raw bytes. Anything else is passed through as-is.
+ *
+ * A left click becomes "click COLUMN ROW", counted from 0. Other mouse reports
+ * (releases, other buttons) become "mouse", which nothing acts on.
  */
 export function decodeKey(data: string): string {
+  const mouse = data.match(/^\x1b\[<(\d+);(\d+);(\d+)([Mm])$/);
+  if (mouse) {
+    const [, button, column, row, kind] = mouse;
+    if (kind === "M" && button === "0") return `click ${Number(column) - 1} ${Number(row) - 1}`;
+    if (kind === "M" && button === "64") return "wheel-up";
+    if (kind === "M" && button === "65") return "wheel-down";
+    return "mouse";
+  }
   switch (data) {
     case "\x1b[A":
       return "up";
@@ -129,9 +143,24 @@ export function splitKeys(data: string): string[] {
   return keys;
 }
 
+/**
+ * A sequence can be cut in two by the end of a read. Its second half would be
+ * taken for typing, and in a mouse report that is mostly digits, which load
+ * presets and clear the stack. So an unfinished one waits for the next chunk.
+ */
+export function keyReader(): (chunk: string) => string[] {
+  let held = "";
+  return (chunk) => {
+    const data = held + chunk;
+    held = data.match(/\x1b\[[0-9;<]*$/)?.[0] ?? "";
+    return splitKeys(data.slice(0, data.length - held.length));
+  };
+}
+
 export function onKey(cb: (key: string) => void): () => void {
+  const read = keyReader();
   const handler = (chunk: Buffer | string) => {
-    for (const key of splitKeys(chunk.toString())) cb(key);
+    for (const key of read(chunk.toString())) cb(key);
   };
   process.stdin.on("data", handler);
   return () => process.stdin.off("data", handler);

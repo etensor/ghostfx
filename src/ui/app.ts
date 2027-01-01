@@ -1,6 +1,15 @@
 import { COLOUR_NAMES, parseVariant, variantPath } from "../colours";
 import { type Shader, shaderFor, stackIndex } from "../shaders";
-import { activePreset, type AppState, fitScroll, visibleRows } from "./render";
+import {
+  activePreset,
+  type AppState,
+  fitScroll,
+  listed,
+  selectedShader,
+  type SortKind,
+  targetAt,
+  visibleRows,
+} from "./render";
 
 /**
  * Side effects the runtime loop performs. Keeping them as data rather than
@@ -35,11 +44,11 @@ function addable(shader: Shader): true | string {
 }
 
 function clampScroll(s: AppState, cursor: number): number {
-  return fitScroll(s.scroll, cursor, visibleRows(s.height, s.stack.length), s.shaders.length);
+  return fitScroll(s.scroll, cursor, visibleRows(s.height, s.stack.length), listed(s).length);
 }
 
 function moveSelection(s: AppState, delta: number): Step {
-  const cursor = Math.min(Math.max(0, s.cursor + delta), Math.max(0, s.shaders.length - 1));
+  const cursor = Math.min(Math.max(0, s.cursor + delta), Math.max(0, listed(s).length - 1));
   return step({ ...s, cursor, scroll: clampScroll(s, cursor) });
 }
 
@@ -50,7 +59,7 @@ function applied(s: AppState, next: Partial<AppState>): Step {
 }
 
 function toggle(s: AppState): Step {
-  const shader = s.shaders[s.cursor];
+  const shader = selectedShader(s);
   if (!shader) return step(s);
 
   const at = stackIndex(s.shaders, s.stack, shader);
@@ -69,7 +78,7 @@ function toggle(s: AppState): Step {
 }
 
 function reorder(s: AppState, delta: number): Step {
-  const shader = s.shaders[s.cursor];
+  const shader = selectedShader(s);
   if (!shader) return step(s);
 
   const from = stackIndex(s.shaders, s.stack, shader);
@@ -84,7 +93,7 @@ function reorder(s: AppState, delta: number): Step {
 
 /** Off, then every named colour, then off again. The shader keeps its place in the stack. */
 function recolour(s: AppState): Step {
-  const shader = s.shaders[s.cursor];
+  const shader = selectedShader(s);
   if (!shader) return step(s);
   if (!shader.takesColour) return step({ ...s, message: `${shader.name} does not take a colour` });
   const at = stackIndex(s.shaders, s.stack, shader);
@@ -215,6 +224,65 @@ function inPresets(s: AppState, key: string): Step {
   }
 }
 
+/** From the top, because the point is to see that kind. */
+const sortBy = (s: AppState, first: SortKind | null): Step =>
+  step({ ...s, first, cursor: 0, scroll: 0 });
+
+const openSearch = (s: AppState): Step =>
+  step({ ...s, mode: "search", input: "", cursor: 0, scroll: 0 });
+
+/** Back to the full list, on the shader that was found. */
+function closeSearch(s: AppState): Step {
+  const found = selectedShader(s);
+  const back: AppState = { ...s, mode: "list", input: "" };
+  const cursor = Math.max(0, found ? listed(back).indexOf(found) : 0);
+  return step({ ...back, cursor, scroll: clampScroll(back, cursor) });
+}
+
+/** Letters are typing here, so moving takes the arrows and toggling takes enter. */
+function inSearch(s: AppState, key: string): Step {
+  if (key === "up") return moveSelection(s, -1);
+  if (key === "down") return moveSelection(s, 1);
+  if (key === "escape") return closeSearch(s);
+  const { state, effect } = inPrompt(s, key, toggle);
+  return state.input === s.input ? step(state, effect) : step({ ...state, cursor: 0, scroll: 0 });
+}
+
+function onClick(s: AppState, x: number, y: number): Step {
+  const target = targetAt(s, x, y);
+  switch (target?.kind) {
+    case "search":
+      return s.mode === "search" ? step(s) : openSearch(s);
+    case "sort":
+      return sortBy(s, target.first);
+    case "row": {
+      const at = { ...s, cursor: target.index };
+      if (target.part === "mark") return toggle(at);
+      const klass = selectedShader(at)?.klass;
+      if (target.part === "tag" && (klass === "cursor" || klass === "screen")) {
+        // A second click on the kind that is already first goes back to a-z.
+        return sortBy(s, s.first === klass ? null : klass);
+      }
+      return step(at);
+    }
+    default:
+      return step(s);
+  }
+}
+
+/** The mouse never answers a question or closes a screen: only keys do that. */
+function onMouse(s: AppState, event: string): Step {
+  const onList = s.mode === "list" || s.mode === "search";
+  if (event.startsWith("click ") && onList) {
+    const [x, y] = event.split(" ").slice(1).map(Number);
+    return onClick({ ...s, message: null }, x!, y!);
+  }
+  if (event.startsWith("wheel-") && (onList || s.mode === "presets")) {
+    return handleKey(s, event === "wheel-up" ? "up" : "down");
+  }
+  return step(s);
+}
+
 /** Shared by every prompt that takes a line of text. */
 function inPrompt(s: AppState, key: string, submit: (s: AppState) => Step): Step {
   switch (key) {
@@ -236,12 +304,15 @@ function inPrompt(s: AppState, key: string, submit: (s: AppState) => Step): Step
 }
 
 export function handleKey(prev: AppState, key: string): Step {
+  if (/^(click |wheel-|mouse$)/.test(key)) return onMouse(prev, key);
+
   // Any keypress dismisses a stale message, so it never outlives its moment.
   const s: AppState = prev.message === null ? prev : { ...prev, message: null };
 
   if (key === "ctrl-c") return step(s, { kind: "quit" });
 
   if (s.mode === "help") return step({ ...s, mode: s.home });
+  if (s.mode === "search") return inSearch(s, key);
   if (s.mode === "save") return inPrompt(s, key, submitSave);
   if (s.mode === "rename") return inPrompt(s, key, submitRename);
   if (s.mode === "confirm") return inConfirm(s, key);
@@ -258,6 +329,11 @@ export function handleKey(prev: AppState, key: string): Step {
     case "space":
     case "enter":
       return toggle(s);
+
+    case "/":
+      return openSearch(s);
+    case "t":
+      return sortBy(s, s.first === null ? "cursor" : s.first === "cursor" ? "screen" : null);
 
     case "J":
       return reorder(s, 1);
